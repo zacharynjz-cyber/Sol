@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0D1117" />
+  <title>Settings · Solance</title>
+  <link rel="stylesheet" href="style.css?v=5" />
+  <script>
+    (function () {
+      var t = null;
+      try { t = localStorage.getItem('solance.theme'); } catch (e) {}
+      document.documentElement.dataset.theme = t === 'light' ? 'light' : 'dark';
+    })();
+  </script>
+</head>
+<body class="page" data-page="settings">
+  <header class="page-top">
+    <a class="back" href="index.html">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6" /></svg>
+      Chat
+    </a>
+    <h1 class="page-title">Settings</h1>
+  </header>
+
+  <main class="page-main">
+    <section id="profile" class="card">
+      <h2 class="card-title">Profile</h2>
+      <div class="profile-row">
+        <span id="settings-avatar" class="avatar lg" aria-hidden="true"></span>
+        <div class="profile-text">
+          <p id="settings-name" class="profile-big">Guest</p>
+          <p id="settings-sub" class="hint"></p>
+        </div>
+        <a id="settings-signin" class="btn" href="login.html" hidden>Sign in</a>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="profile-name">Display name</label>
+        <input id="profile-name" type="text" maxlength="40" autocomplete="name" placeholder="Your name" />
+      </div>
+
+      <div class="btn-row">
+        <label class="btn" for="profile-photo">Upload photo</label>
+        <input id="profile-photo" class="sr-only" type="file" accept="image/*" />
+        <button id="profile-remove" class="btn" type="button">Remove photo</button>
+        <button id="profile-signout" class="btn btn-danger" type="button" data-confirm="Sign out?">Sign out</button>
+      </div>
+      <p id="profile-status" class="hint" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="card">
+      <h2 class="card-title">Appearance</h2>
+      <div class="seg" role="radiogroup" aria-label="Theme">
+        <label class="seg-opt"><input type="radio" name="theme" value="dark" /><span>Dark</span></label>
+        <label class="seg-opt"><input type="radio" name="theme" value="light" /><span>Light</span></label>
+      </div>
+    </section>
+
+    <a class="card link-card" href="advanced.html">
+      <div>
+        <h2>Advanced model settings</h2>
+        <p>Temperature, response length and system prompt.</p>
+      </div>
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
+    </a>
+
+    <section class="card">
+      <h2 class="card-title">Data</h2>
+      <p class="hint">Chats and your profile are stored only in this browser.</p>
+      <div>
+        <button id="settings-clear-chats" class="btn btn-danger" type="button" data-confirm="Confirm?">Delete saved chats</button>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="ui.js?v=5"></script>
+</body>
+</html>
