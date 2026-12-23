@@ -5,9 +5,16 @@
    No build step and no dependencies. */
 
 /* ---------- Configuration ---------- */
-
 // Direct link to a .gguf model file. Swap models here.
-const MODEL_URL = "https://huggingface.co";
+const MODEL_URL = [
+  "https:/",
+  "huggingface.co",
+  "Sol-ance",
+  "solance-1.5b-v1.1-GGUF",
+  "resolve",
+  "main",
+  "solance-1.5b-v1.1-Q4_K_M.gguf",
+].join("/");
 
 // OAuth "Web application" client ID. Leave empty to hide the Google button.
 // Add your site origin under "Authorized JavaScript origins" in Google Cloud Console.
