@@ -664,23 +664,18 @@ function nudgeLoader() {
   el.loaderBanner.classList.add("nudge");
   el.loadBtn.focus({ preventScroll: true });
 }
-
 /* ---------- Chat page: on-device engine (wllama) ---------- */
 
 // The module is fetched on the first Download press, so the rest of the app works offline.
-function getEngine() {
-  if (!wllamaReady) {
-    wllamaReady = import(WLLAMA_MODULE_URL)
-      .then(({ Wllama }) => {
-        wllama = new Wllama(WASM_PATHS);
-        return wllama;
-      })
-      .catch((err) => {
-        wllamaReady = null; // allows a retry
-        throw err;
-      });
+async function getEngine() {
+  if (wllama) {
+    try { await wllama.exit(); } catch (_) {}
+    wllama = null;
   }
-  return wllamaReady;
+  wllamaReady = null;
+  const { Wllama } = await import(WLLAMA_MODULE_URL);
+  wllama = new Wllama(WASM_PATHS);
+  return wllama;
 }
 
 async function loadModel() {
@@ -715,6 +710,7 @@ async function loadModel() {
     toast("Model ready on this device");
   } catch (err) {
     console.error(err);
+    wllamaReady = null;
     el.loaderText.textContent = `Could not load the model. ${err?.message ?? "Check your connection and try again."}`;
     el.loadBtn.disabled = false;
     el.loadBtn.textContent = "Try again";
@@ -723,6 +719,8 @@ async function loadModel() {
     el.loaderBanner.classList.remove("is-loading");
   }
 }
+
+
 
 // Every request is one ChatML turn: system, then user, then the open assistant turn.
 function buildPrompt(userText) {
