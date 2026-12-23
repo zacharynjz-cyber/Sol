@@ -1,45 +1,44 @@
 /* style.css — Solance
    Dark is the default. Colors are tokens on :root and [data-theme],
    so the theme switch in ui.js only has to change one attribute. */
-
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0e1015;
-  --surface: #171a21;
-  --field: #1c2029;
-  --border: #2a2f3a;
-  --text: #e8eaf0;
-  --muted: #9aa3b5;
-  --accent: #f2b35c;
-  --accent-ink: #1a1205;
-  --user-bubble: rgba(242, 179, 92, 0.14);
-  --track: #232833;
-  --idle: #5d6578;
-  --ok: #7bd88f;
-  --ok-ring: rgba(123, 216, 143, 0.2);
-  --backdrop: rgba(4, 5, 8, 0.6);
-  --shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+  --bg: #0D1117;                          /* Eclipse Slate: dark base */
+  --surface: #161D29;                     /* Horizon Navy: panels, drawers */
+  --field: #0D1117;                       /* inputs sit inset in surfaces */
+  --border: rgba(243, 244, 246, 0.12);
+  --text: #F3F4F6;                        /* Soft Daylight */
+  --muted: rgba(243, 244, 246, 0.62);
+  --accent: #FBBF24;                      /* Corona Gold: primary, glow, status */
+  --accent-ink: #0D1117;                  /* text on gold */
+  --accent-glow: rgba(251, 191, 36, 0.22);
+  --secondary: #38BDF8;                   /* Sky Refraction: citations, code */
+  --user-bubble: rgba(251, 191, 36, 0.12);
+  --track: rgba(243, 244, 246, 0.08);
+  --idle: rgba(243, 244, 246, 0.3);
+  --backdrop: rgba(13, 17, 23, 0.7);
+  --shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
   --radius: 14px;
 }
-
 [data-theme="light"] {
   color-scheme: light;
-  --bg: #f7f6f2;
-  --surface: #ffffff;
-  --field: #ffffff;
-  --border: #dcd8cd;
-  --text: #1c1f26;
-  --muted: #5f6675;
-  --accent: #b8680f;
-  --accent-ink: #ffffff;
-  --user-bubble: rgba(184, 104, 15, 0.12);
-  --track: #e9e6dd;
-  --idle: #a3a9b4;
-  --ok: #2f8f4e;
-  --ok-ring: rgba(47, 143, 78, 0.18);
-  --backdrop: rgba(20, 22, 28, 0.35);
-  --shadow: 0 20px 50px rgba(28, 31, 38, 0.18);
+  --bg: #F6F7F9;
+  --surface: #FFFFFF;
+  --field: #F3F4F6;
+  --border: rgba(13, 17, 23, 0.12);
+  --text: #0D1117;
+  --muted: rgba(13, 17, 23, 0.62);
+  --accent: #B45309;                      /* deeper gold so it reads on white */
+  --accent-ink: #FFFFFF;
+  --accent-glow: rgba(180, 83, 9, 0.2);
+  --secondary: #0369A1;                   /* deeper sky for text on white */
+  --user-bubble: rgba(180, 83, 9, 0.1);
+  --track: rgba(13, 17, 23, 0.07);
+  --idle: rgba(13, 17, 23, 0.3);
+  --backdrop: rgba(13, 17, 23, 0.35);
+  --shadow: 0 20px 50px rgba(13, 17, 23, 0.16);
+  --radius: 14px;
 }
 
 /* ---------- Base ---------- */
@@ -149,8 +148,8 @@ input[type="text"] {
 }
 
 .status-dot.ready {
-  background: var(--ok);
-  box-shadow: 0 0 0 3px var(--ok-ring);
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-glow);
 }
 
 .header-actions {
@@ -367,8 +366,14 @@ input[type="text"] {
   padding: 0.1em 0.3em;
   border-radius: 5px;
   background: var(--track);
+  color: var(--secondary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.9em;
+}
+
+.cite {
+  color: var(--secondary);
+  font-weight: 600;
 }
 
 /* ---------- Composer ---------- */
