@@ -7,6 +7,8 @@
 /* ---------- Configuration ---------- */
 // Direct link to a .gguf model file. Swap models here.
 let wllama = null;
+
+const MODEL_URL = [
   "https:/",
   "huggingface.co",
   "Sol-ance",
