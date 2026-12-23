@@ -1,130 +1,84 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="dark" data-sidebar="open">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0D1117" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="description" content="Solance: a private AI assistant that runs entirely in your browser." />
+  <meta name="description" content="Solance: a private AI assistant that runs in your browser." />
   <title>Solance</title>
+  <link rel="stylesheet" href="style.css?v=5" />
 
-  <link rel="manifest" href="manifest.webmanifest" />
-  <link rel="stylesheet" href="style.css" />
-
-  <!-- Apply the saved theme before first paint so dark and light never flash. -->
+  <!-- Applies the saved theme and sidebar state before first paint, so nothing flashes. -->
   <script>
     (function () {
-      var theme = null;
-      try { theme = localStorage.getItem('solance.theme'); } catch (e) {}
-      document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+      var root = document.documentElement, saved = {};
+      try {
+        saved.theme = localStorage.getItem('solance.theme');
+        saved.sidebar = localStorage.getItem('solance.sidebar');
+      } catch (e) {}
+      root.dataset.theme = saved.theme === 'light' ? 'light' : 'dark';
+      var mobile = window.matchMedia('(max-width: 820px)').matches;
+      root.dataset.sidebar = mobile || saved.sidebar === 'closed' ? 'closed' : 'open';
     })();
   </script>
 </head>
-<body>
-  <div id="app" class="app" data-sidebar="expanded">
+<body data-page="chat">
+  <div class="app">
 
-    <!-- Side panel: new chat, saved chats, settings and profile -->
-    <aside id="sidebar" class="sidebar" aria-label="Chats and settings">
-      <div class="sb-head">
-        <div class="brand">
-          <span class="sun" aria-hidden="true"></span>
+    <aside id="sidebar" class="sidebar" aria-label="Chats and navigation">
+      <div class="sb-top">
+        <a class="brand" href="index.html" aria-label="Solance home">
+          <svg class="mark" viewBox="0 0 48 48" aria-hidden="true">
+            <ellipse class="ring" cx="24" cy="24" rx="20" ry="7.5" transform="rotate(-22 24 24)" />
+            <path class="star" d="M24 9Q25.2 22.8 39 24Q25.2 25.2 24 39Q22.8 25.2 9 24Q22.8 22.8 24 9Z" />
+          </svg>
           <span class="brand-name">Solance</span>
-        </div>
-        <button id="sidebar-toggle" class="icon-btn" type="button"
-          aria-expanded="true" aria-controls="sidebar" aria-label="Collapse sidebar" title="Collapse sidebar">
-          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="3" y="4" width="18" height="16" rx="3" />
-            <path d="M9 4v16" />
-          </svg>
+        </a>
+        <button id="sidebar-toggle" class="icon-btn" type="button" aria-expanded="true"
+          aria-label="Collapse sidebar" title="Collapse sidebar">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M9 4v16" /></svg>
         </button>
       </div>
 
-      <div class="sb-actions">
-        <button id="clear-btn" class="new-chat" type="button" title="New chat">
-          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-          <span class="label">New chat</span>
-        </button>
-        <button id="settings-btn" class="nav-item" type="button" title="Settings">
-          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
-            <line x1="4" y1="7" x2="20" y2="7" /><circle cx="9" cy="7" r="2" fill="currentColor" />
-            <line x1="4" y1="17" x2="20" y2="17" /><circle cx="15" cy="17" r="2" fill="currentColor" />
-          </svg>
-          <span class="label">Settings</span>
-        </button>
-      </div>
+      <button id="clear-btn" class="new-chat" type="button">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+        New chat
+      </button>
 
       <div class="sb-scroll">
-        <section class="sb-section" aria-labelledby="chats-label">
-          <div class="sb-label-row">
-            <span id="chats-label" class="sb-label">Chats</span>
-            <button id="chats-clear" class="text-btn" type="button" data-confirm="Confirm?">Clear all</button>
-          </div>
-          <ul id="saved-chats" class="chat-list"></ul>
-        </section>
-
-        <details id="settings-group" class="sb-section settings" open>
-          <summary class="sb-label">Settings</summary>
-          <div class="settings-body">
-            <div class="field">
-              <span id="theme-label" class="field-label">Appearance</span>
-              <div class="seg" role="radiogroup" aria-labelledby="theme-label">
-                <label class="seg-opt"><input type="radio" name="theme" value="dark" /><span>Dark</span></label>
-                <label class="seg-opt"><input type="radio" name="theme" value="light" /><span>Light</span></label>
-              </div>
-            </div>
-
-            <div class="field">
-              <div class="field-head">
-                <label class="field-label" for="temp-slider">Temperature</label>
-                <output id="temp-value" for="temp-slider">0.1</output>
-              </div>
-              <input id="temp-slider" type="range" min="0" max="1" step="0.1" value="0.1" />
-              <p class="hint">Lower is more focused. Higher is more varied.</p>
-            </div>
-
-            <div class="field">
-              <div class="field-head">
-                <label class="field-label" for="max-tokens-slider">Max tokens</label>
-                <output id="max-tokens-value" for="max-tokens-slider">512</output>
-              </div>
-              <input id="max-tokens-slider" type="range" min="128" max="2048" step="64" value="512" />
-              <p class="hint">The longest reply Solance will write.</p>
-            </div>
-
-            <div class="field">
-              <div class="field-head">
-                <label class="field-label" for="system-prompt">System prompt</label>
-                <button id="system-reset" class="text-btn" type="button">Reset</button>
-              </div>
-              <textarea id="system-prompt" rows="4" maxlength="4000" spellcheck="false"
-                placeholder="Leave empty to use Solance's default persona."></textarea>
-            </div>
-          </div>
-        </details>
+        <div class="sb-label-row">
+          <span class="sb-label">Recents</span>
+          <button id="chats-clear" class="text-btn" type="button" data-confirm="Confirm?" hidden>Clear all</button>
+        </div>
+        <ul id="saved-chats" class="chat-list"></ul>
       </div>
 
-      <button id="profile-btn" class="profile" type="button" aria-haspopup="dialog">
+      <a id="settings-link" class="nav-item" href="settings.html">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9" /><circle cx="15" cy="7" r="2" /><circle cx="9" cy="17" r="2" /></svg>
+        Settings
+      </a>
+
+      <a id="profile-link" class="profile" href="login.html">
         <span id="profile-avatar" class="avatar" aria-hidden="true"></span>
         <span class="profile-meta">
-          <span id="profile-label" class="profile-label">Sign in</span>
-          <span id="profile-sub" class="profile-sub">Save your name and photo</span>
+          <span id="profile-label">Sign in</span>
+          <span id="profile-sub">Save your name and photo</span>
         </span>
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
-      </button>
+      </a>
     </aside>
+    <div id="scrim" class="scrim" aria-hidden="true"></div>
 
-    <!-- Main column: title, model status, conversation, composer -->
     <main class="main">
       <header class="topbar">
-        <button id="menu-btn" class="icon-btn menu-btn" type="button"
-          aria-controls="sidebar" aria-expanded="false" aria-label="Open sidebar">
+        <button id="menu-btn" class="icon-btn menu-btn" type="button" aria-controls="sidebar"
+          aria-expanded="false" aria-label="Open sidebar">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10" /></svg>
         </button>
-        <div class="title-field">
-          <input id="chat-title" class="chat-title-input" type="text" maxlength="80"
-            placeholder="New chat" aria-label="Chat title" autocomplete="off" />
-        </div>
+        <input id="chat-title" class="title-input" type="text" maxlength="80"
+          placeholder="New chat" aria-label="Chat title" autocomplete="off" />
       </header>
 
       <section id="loader-banner" class="loader" aria-label="Model status">
@@ -134,11 +88,15 @@
         <div class="progress" aria-hidden="true"><div id="progress-bar" class="progress-fill"></div></div>
       </section>
 
-      <div class="stage">
+      <div id="stage" class="stage" data-state="empty">
         <section id="hero" class="hero">
-          <p id="hero-eyebrow" class="hero-eyebrow">Good evening</p>
-          <h2 id="hero-title" class="hero-title">Whenever you're ready.</h2>
-          <p class="hero-sub">Ask anything. Solance answers from its own knowledge and runs on this device.</p>
+          <svg class="mark hero-mark" viewBox="0 0 48 48" aria-hidden="true">
+            <ellipse class="ring" cx="24" cy="24" rx="20" ry="7.5" transform="rotate(-22 24 24)" />
+            <path class="star" d="M24 9Q25.2 22.8 39 24Q25.2 25.2 24 39Q22.8 25.2 9 24Q22.8 22.8 24 9Z" />
+          </svg>
+          <p id="hero-eyebrow" class="hero-eyebrow">Hello</p>
+          <h2 id="hero-title" class="hero-title">Whenever you’re ready.</h2>
+          <p class="hero-sub">Ask anything. Solance answers from its own knowledge, right here on your device.</p>
           <div class="chips">
             <button class="chip" type="button" data-prompt="Explain how solar panels make electricity, in simple terms.">Explain a concept</button>
             <button class="chip" type="button" data-prompt="Help me write a short, polite follow-up email.">Draft a message</button>
@@ -150,81 +108,33 @@
 
         <button id="scroll-bottom" class="scroll-fab" type="button" aria-label="Scroll to latest message">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
-          <span>Latest</span>
+          Latest
         </button>
       </div>
 
       <div class="composer-wrap">
         <form id="chat-form" class="composer">
-          <div class="composer-box">
+          <div id="composer-box" class="composer-box">
             <span id="composer-label" class="composer-label">Type here</span>
-            <textarea id="user-input" rows="1" disabled enterkeyhint="send"
-              placeholder="Message Solance" aria-label="Message Solance"></textarea>
-            <div class="composer-foot">
-              <span class="kbd-hint"><kbd>Enter</kbd> to send · <kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line</span>
-            </div>
+            <textarea id="user-input" rows="1" enterkeyhint="send"
+              placeholder="Message Solance…" aria-label="Message Solance"></textarea>
           </div>
           <button id="send-btn" class="send-btn" type="submit" disabled aria-label="Send message">
             <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></svg>
           </button>
         </form>
+        <p class="composer-foot">Solance can make mistakes. Check important answers.</p>
       </div>
     </main>
   </div>
 
-  <div id="scrim" class="scrim" aria-hidden="true"></div>
-
-  <!-- Sign-in pop-up. The form itself lives in login.html and is shown inside this dialog. -->
-  <dialog id="login-dialog" class="modal login-modal" aria-label="Sign in to Solance">
-    <button id="login-close" class="icon-btn modal-close" type="button" aria-label="Close sign in">
-      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
-    </button>
-    <iframe id="login-frame" class="login-frame" title="Sign in to Solance"></iframe>
-  </dialog>
-
-  <!-- Profile: name, photo and sign out -->
-  <dialog id="profile-dialog" class="modal" aria-labelledby="profile-title">
-    <div class="modal-inner">
-      <div class="modal-head">
-        <h2 id="profile-title">Profile</h2>
-        <button id="profile-close" class="icon-btn" type="button" aria-label="Close profile">
-          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
-        </button>
-      </div>
-
-      <div class="profile-hero">
-        <span id="profile-dialog-avatar" class="avatar lg" aria-hidden="true"></span>
-        <div class="profile-hero-text">
-          <p id="profile-dialog-name" class="profile-big">Guest</p>
-          <p id="profile-dialog-sub" class="hint">Stored only on this device</p>
-        </div>
-      </div>
-
-      <div class="field">
-        <label class="field-label" for="profile-name">Display name</label>
-        <input id="profile-name" type="text" maxlength="40" autocomplete="name" placeholder="Your name" />
-      </div>
-
-      <div class="btn-row">
-        <label class="btn" for="profile-photo">Upload photo</label>
-        <input id="profile-photo" class="sr-only" type="file" accept="image/*" />
-        <button id="profile-remove" class="btn" type="button">Remove photo</button>
-      </div>
-      <p id="profile-status" class="hint" aria-live="polite"></p>
-
-      <div class="modal-foot">
-        <button id="profile-signout" class="btn btn-danger" type="button">Sign out</button>
-      </div>
-    </div>
-  </dialog>
-
-  <!-- Kept so app.js can still find these IDs. Reference sources are no longer added to prompts. -->
+  <!-- Kept so app.js still finds these IDs. Reference sources are no longer added to prompts. -->
   <div hidden>
     <button id="rag-toggle" type="button">Sources</button>
-    <div id="rag-panel" class="hidden"><textarea id="rag-input"></textarea></div>
+    <div id="rag-panel"><textarea id="rag-input"></textarea></div>
   </div>
 
-  <script type="module" src="ui.js"></script>
+  <script type="module" src="ui.js?v=5"></script>
   <script type="module" src="app.js"></script>
 </body>
 </html>
