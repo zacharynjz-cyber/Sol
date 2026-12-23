@@ -7,7 +7,16 @@
 
 // Must be a direct link to a .gguf file, for example
 // https://huggingface.co/<owner>/<repo>/resolve/main/<file>.gguf
-const MODEL_URL = "https://huggingface.co";
+const MODEL_URL = [
+  "https:/",
+  "huggingface.co",
+  "Sol-ance",
+  "solance-1.5b-v1.1-GGUF",
+  "resolve",
+  "main",
+  "solance-1.5b-v1.1-Q4_K_M.gguf",
+].join("/");
+
 
 // Engine and WASM binaries, pinned to the 2.x line on jsDelivr.
 const WLLAMA_MODULE_URL = "https://cdn.jsdelivr.net/npm/@wllama/wllama@2/esm/index.js";
