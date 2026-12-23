@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0D1117" />
+  <title>Sign in · Solance</title>
+  <link rel="stylesheet" href="style.css" />
+
+  <script>
+    (function () {
+      var root = document.documentElement;
+      var theme = null;
+      try { theme = localStorage.getItem('solance.theme'); } catch (e) {}
+      root.dataset.theme = theme === 'light' ? 'light' : 'dark';
+      if (new URLSearchParams(location.search).get('embed') === '1') root.classList.add('is-embed');
+    })();
+  </script>
+</head>
+<body class="login-page">
+  <main class="login-card">
+    <header class="login-head">
+      <span class="sun" aria-hidden="true"></span>
+      <h1>Sign in to Solance</h1>
+      <p>Your name and photo stay on this device. Chats stay in this browser.</p>
+    </header>
+
+    <div id="google-box" class="google-box"></div>
+    <p id="google-note" class="login-note" hidden></p>
+
+    <div class="divider"><span>or</span></div>
+
+    <form id="guest-form" class="guest-form">
+      <label class="field-label" for="guest-name">Your name</label>
+      <input id="guest-name" type="text" maxlength="40" autocomplete="given-name"
+        placeholder="How should Solance greet you?" />
+      <button class="btn-primary" type="submit">Continue</button>
+    </form>
+    <button id="guest-skip" class="btn-link" type="button">Continue without a name</button>
+
+    <p id="login-status" class="login-status" role="status" aria-live="polite"></p>
+    <p class="login-fine">Solance runs in your browser. Your profile is stored only on this device.</p>
+  </main>
+
+  <script type="module">
+    // Paste your OAuth "Web application" client ID here. In Google Cloud Console, add your
+    // site origin (for example https://<user>.github.io) under "Authorized JavaScript origins".
+    const GOOGLE_CLIENT_ID = '';
+
+    const PROFILE_KEY = 'solance.profile';
+    const embedded = window.parent !== window;
+    const $ = (id) => document.getElementById(id);
+
+    const readProfile = () => {
+      try { return JSON.parse(localStorage.getItem(PROFILE_KEY)) ?? {}; } catch { return {}; }
+    };
+    const writeProfile = (profile) => {
+      try { localStorage.setItem(PROFILE_KEY, JSON.stringify(profile)); } catch { /* storage blocked */ }
+    };
+    const setStatus = (message) => { $('login-status').textContent = message; };
+    const showNote = (message) => {
+      const note = $('google-note');
+      note.textContent = message;
+      note.hidden = false;
+    };
+
+    // Inside the pop-up, tell the app to close it. Opened directly, return to the app.
+    function finish() {
+      if (embedded) window.parent.postMessage({ type: 'solance:signed-in' }, location.origin);
+      else location.href = 'index.html';
+    }
+
+    // The ID token is decoded for display only. Nothing is sent anywhere.
+    function decodeJwt(token) {
+      try {
+        const base64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+        const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+        return JSON.parse(new TextDecoder().decode(bytes));
+      } catch { return null; }
+    }
+
+    function onCredential(response) {
+      const claims = decodeJwt(response.credential);
+      if (!claims) {
+        setStatus('Google sign-in could not be read. Please try again.');
+        return;
+      }
+      writeProfile({
+        name: claims.name || claims.given_name || '',
+        picture: claims.picture || '',
+        provider: 'google',
+      });
+      finish();
+    }
+
+    function setupGoogle() {
+      const box = $('google-box');
+      if (!GOOGLE_CLIENT_ID) {
+        box.hidden = true;
+        showNote('Google sign-in is not set up yet. Continue with a name below.');
+        return;
+      }
+      const script = document.createElement('script');
+      script.src = 'https://accounts.google.com/gsi/client';
+      script.async = true;
+      script.onload = () => {
+        if (!window.google?.accounts?.id) {
+          box.hidden = true;
+          showNote('Google sign-in could not start. Continue with a name below.');
+          return;
+        }
+        window.google.accounts.id.initialize({
+          client_id: GOOGLE_CLIENT_ID,
+          callback: onCredential,
+          auto_select: false,
+        });
+        window.google.accounts.id.renderButton(box, {
+          type: 'standard',
+          theme: document.documentElement.dataset.theme === 'light' ? 'outline' : 'filled_black',
+          size: 'large',
+          text: 'continue_with',
+          shape: 'pill',
+          logo_alignment: 'left',
+          width: Math.min(box.clientWidth || 320, 400),
+        });
+      };
+      script.onerror = () => {
+        box.hidden = true;
+        showNote('Google sign-in needs an internet connection. Continue with a name below.');
+      };
+      document.head.append(script);
+    }
+
+    const prior = readProfile();
+    if (prior.name) $('guest-name').value = prior.name;
+
+    $('guest-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      const name = $('guest-name').value.trim().slice(0, 40);
+      if (!name) {
+        setStatus('Enter a name, or choose "Continue without a name".');
+        $('guest-name').focus();
+        return;
+      }
+      writeProfile({ name, provider: 'guest' });
+      finish();
+    });
+
+    $('guest-skip').addEventListener('click', () => {
+      writeProfile({ name: '', provider: 'guest' });
+      finish();
+    });
+
+    setupGoogle();
+  </script>
+</body>
+</html>
