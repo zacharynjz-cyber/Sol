@@ -1,13 +1,15 @@
 /* ui.js — Solance
-   One script for every page. body[data-page] chooses what runs:
-   "chat" (index.html), "login", "settings" and "advanced".
-   The on-device model (@wllama/wllama) loads on the chat page only.
+   One script for every page. body[data-page] picks what runs:
+   "chat" (index.html), "login" (login.html), "settings" and "advanced".
+   Sign-in is required. Every page except login.html sends a signed-out visitor to login.html.
    No build step and no dependencies. */
 
 /* ---------- Configuration ---------- */
-// Direct link to a .gguf model file. Swap models here.
+
+// The on-device engine. Created each time a model is loaded.
 let wllama = null;
 
+// Direct link to the .gguf model file. Swap models here.
 const MODEL_URL = [
   "https:/",
   "huggingface.co",
@@ -18,8 +20,8 @@ const MODEL_URL = [
   "solance-1.5b-v1.1-Q4_K_M.gguf",
 ].join("/");
 
-// OAuth "Web application" client ID. Leave empty to hide the Google button.
-// Add your site origin under "Authorized JavaScript origins" in Google Cloud Console.
+// Google OAuth "Web application" client ID. Sign-in is required, so this must be set.
+// In Google Cloud Console, add https://zacharynjz-cyber.github.io as an Authorized JavaScript origin.
 const GOOGLE_CLIENT_ID = "";
 
 const WLLAMA_MODULE_URL = "https://cdn.jsdelivr.net/npm/@wllama/wllama@2/esm/index.js";
@@ -51,7 +53,6 @@ const html = document.documentElement;
 const mobileMedia = window.matchMedia("(max-width: 820px)");
 const $ = (id) => document.getElementById(id);
 
-// Every element any page uses. Missing ones are null, and each page only touches its own.
 const el = {
   sidebar: $("sidebar"),
   sidebarToggle: $("sidebar-toggle"),
@@ -80,16 +81,12 @@ const el = {
   composerLabel: $("composer-label"),
   userInput: $("user-input"),
   sendBtn: $("send-btn"),
-  guestForm: $("guest-form"),
-  guestName: $("guest-name"),
-  guestSkip: $("guest-skip"),
   googleBox: $("google-box"),
   googleNote: $("google-note"),
   loginStatus: $("login-status"),
   settingsAvatar: $("settings-avatar"),
   settingsName: $("settings-name"),
   settingsSub: $("settings-sub"),
-  settingsSignin: $("settings-signin"),
   profileName: $("profile-name"),
   profilePhoto: $("profile-photo"),
   profileRemove: $("profile-remove"),
@@ -134,11 +131,12 @@ const store = {
 /* ---------- Profile ---------- */
 
 const readProfile = () => store.getJSON(KEYS.profile, null) ?? {};
-const isSignedIn = () => Boolean(readProfile().provider);
+const isSignedIn = () => readProfile().provider === "google";
 const displayName = () => (readProfile().name || "").trim();
+const firstName = () => displayName().split(/\s+/)[0] || "";
 
 function writeProfile(patch) {
-  store.setJSON(KEYS.profile, { provider: "guest", ...readProfile(), ...patch });
+  store.setJSON(KEYS.profile, { ...readProfile(), ...patch });
 }
 
 const ICON = {
@@ -183,7 +181,7 @@ async function squarePhoto(file, size) {
   }
 }
 
-// Reads the ID token for display only. Nothing is sent anywhere.
+// Reads the Google ID token for display only. Nothing is sent anywhere.
 function decodeJwt(token) {
   try {
     const base64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
@@ -253,7 +251,7 @@ function armButton(btn, action) {
     return;
   }
   const restore = btn.innerHTML;
-  const timer = setTimeout(() => btn._disarm(), 3000);
+  const timer = setTimeout(() => btn._disarm?.(), 3000);
   btn.classList.add("armed");
   btn.textContent = btn.dataset.confirm || "Confirm?";
   btn._disarm = () => {
@@ -284,19 +282,73 @@ async function copyText(text) {
   return ok;
 }
 
-/* ---------- Chat page: state ---------- */
+/* ---------- Greetings ---------- */
+
+const GREETINGS = {
+  morning: {
+    label: "Morning",
+    lines: [
+      "Whenever you’re ready, {name}.",
+      "Morning, {name}. Where shall we start?",
+      "Good morning, {name}. What’s on your mind?",
+    ],
+  },
+  afternoon: {
+    label: "Afternoon",
+    lines: [
+      "Whenever you’re ready, {name}.",
+      "Afternoon, {name}. What can I help with?",
+      "How’s your afternoon going, {name}?",
+    ],
+  },
+  evening: {
+    label: "Evening",
+    lines: [
+      "Whenever you’re ready, {name}.",
+      "Evening, {name}. What are we working on?",
+      "Good evening, {name}. Ask me anything.",
+    ],
+  },
+  night: {
+    label: "Late night",
+    lines: [
+      "Late night chat, {name}?",
+      "Still up, {name}? I’m here.",
+      "Burning the midnight oil, {name}?",
+      "Whenever you’re ready, {name}.",
+    ],
+  },
+};
+
+const bandFor = (hour) =>
+  hour >= 5 && hour < 12 ? "morning"
+  : hour >= 12 && hour < 17 ? "afternoon"
+  : hour >= 17 && hour < 22 ? "evening"
+  : "night";
+
+let greetingBand = "";
+
+// Picks a line for the time of day. It changes when the band changes, not on every tick.
+function syncGreeting() {
+  const band = bandFor(new Date().getHours());
+  if (band === greetingBand) return;
+  greetingBand = band;
+  const { label, lines } = GREETINGS[band];
+  const line = lines[Math.floor(Math.random() * lines.length)];
+  el.heroEyebrow.textContent = label;
+  el.heroTitle.textContent = line.replace("{name}", firstName() || "there");
+}
+
+/* ---------- Chat page: state and saved chats ---------- */
 
 const blankSession = () => ({ title: "", messages: [], date: 0 });
 
-let session = blankSession(); // the live chat, kept even while a saved one is on screen
+let session = blankSession(); // the live chat, kept while a saved one is on screen
 let viewing = null;           // a saved chat shown read-only, or null
 let replyBusy = false;
 let draftTimer = 0;
-
-let wllama = null;
-let wllamaReady = null;
-let modelLoading = false;
 let modelReady = false;
+let modelLoading = false;
 
 const readChats = () => {
   const list = store.getJSON(KEYS.chats, []);
@@ -307,6 +359,11 @@ const titleFrom = (messages) => {
   const first = messages.find((m) => m.role === "user")?.text ?? "";
   return first.replace(/\s+/g, " ").trim().slice(0, 60) || "Untitled chat";
 };
+
+function showTitle(value) {
+  el.chatTitle.value = value;
+  document.title = value ? `${value} · Solance` : "Solance";
+}
 
 function readDraft() {
   const draft = store.getJSON(KEYS.currentChat, null);
@@ -357,34 +414,19 @@ function archiveSession() {
 
 /* ---------- Chat page: sidebar, lists and switching ---------- */
 
-function setSidebar(open) {
+function setSidebar(open, { remember = true } = {}) {
   html.dataset.sidebar = open ? "open" : "closed";
-  if (!mobileMedia.matches) store.set(KEYS.sidebar, open ? "open" : "closed");
-  el.sidebarToggle.setAttribute("aria-expanded", String(open));
-  el.menuBtn.setAttribute("aria-expanded", String(open));
+  el.sidebarToggle?.setAttribute("aria-expanded", String(open));
+  el.menuBtn?.setAttribute("aria-expanded", String(open));
+  if (remember && !mobileMedia.matches) store.set(KEYS.sidebar, open ? "open" : "closed");
 }
 
 function renderProfile() {
   const profile = readProfile();
-  const name = displayName();
-  const signed = isSignedIn();
   paintAvatar(el.profileAvatar, profile);
-  el.profileLabel.textContent = name || (signed ? "Guest" : "Sign in");
-  el.profileSub.textContent = !signed
-    ? "Save your name and photo"
-    : profile.provider === "google" ? "Google account" : "On this device";
-  el.profileLink.href = signed ? "settings.html#profile" : "login.html";
-}
-
-function syncGreeting() {
-  const hour = new Date().getHours();
-  const part = hour >= 5 && hour < 12 ? "Good morning"
-    : hour >= 12 && hour < 17 ? "Good afternoon"
-    : hour >= 17 && hour < 22 ? "Good evening"
-    : "Good night";
-  const name = displayName();
-  el.heroEyebrow.textContent = part;
-  el.heroTitle.textContent = name ? `Whenever you’re ready, ${name}.` : "Whenever you’re ready.";
+  el.profileLabel.textContent = displayName() || "Signed in";
+  el.profileSub.textContent = "Account and settings";
+  el.profileLink.href = "settings.html#profile";
 }
 
 function chatItem({ id, title, date, count, active, live }) {
@@ -460,7 +502,6 @@ function renderTranscript(messages) {
 
 function finishSwitch() {
   if (mobileMedia.matches) setSidebar(false);
-  document.title = el.chatTitle.value ? `${el.chatTitle.value} · Solance` : "Solance";
   syncComposer();
   renderChats();
 }
@@ -468,7 +509,7 @@ function finishSwitch() {
 function showLive() {
   viewing = null;
   el.chatTitle.readOnly = false;
-  el.chatTitle.value = session.title;
+  showTitle(session.title);
   renderTranscript(session.messages);
   finishSwitch();
 }
@@ -476,7 +517,7 @@ function showLive() {
 function showSaved(chat) {
   viewing = chat;
   el.chatTitle.readOnly = true;
-  el.chatTitle.value = chat.title || "";
+  showTitle(chat.title || "");
   renderTranscript(chat.messages);
   finishSwitch();
 }
@@ -498,14 +539,13 @@ function startNewChat({ keepInput = false } = {}) {
   archiveSession();
   viewing = null;
   el.chatTitle.readOnly = false;
-  el.chatTitle.value = "";
+  showTitle("");
   renderTranscript([]);
   if (!keepInput) {
     el.userInput.value = "";
     autoGrow();
   }
   if (mobileMedia.matches) setSidebar(false);
-  document.title = "Solance";
   syncComposer();
   renderChats();
 }
@@ -652,7 +692,7 @@ function syncComposer() {
   el.composerLabel.textContent = replyBusy ? "Solance is replying…"
     : viewing ? "Saved chat · send to start a new one"
     : "Type here";
-  el.userInput.placeholder = viewing ? "Start a new chat to keep talking" : "Message Solance…";
+  el.userInput.placeholder = viewing ? "Send a message to start a new chat" : "Message Solance…";
 }
 
 function submit() {
@@ -666,25 +706,14 @@ function nudgeLoader() {
   el.loaderBanner.classList.add("nudge");
   el.loadBtn.focus({ preventScroll: true });
 }
-/* ---------- Chat page: on-device engine (wllama) ---------- */
 
-// The module is fetched on the first Download press, so the rest of the app works offline.
-async function getEngine() {
-  if (wllama) {
-    try { await wllama.exit(); } catch (_) {}
-    wllama = null;
-  }
-  wllamaReady = null;
-  const { Wllama } = await import(WLLAMA_MODULE_URL);
-  wllama = new Wllama(WASM_PATHS);
-  return wllama;
-}
+/* ---------- Chat page: on-device engine (wllama) ---------- */
 
 async function loadModel() {
   if (modelLoading || modelReady) return;
 
   if (!/\.gguf([?#]|$)/i.test(MODEL_URL)) {
-    el.loaderText.textContent = "Set MODEL_URL in ui.js to a direct link to a .gguf file.";
+    el.loaderText.textContent = "The model link in ui.js isn’t a .gguf file.";
     return;
   }
 
@@ -695,7 +724,14 @@ async function loadModel() {
   el.loaderText.textContent = "Starting the engine…";
 
   try {
-    wllama = await getEngine();
+    const { Wllama } = await import(WLLAMA_MODULE_URL);
+
+    // Right before calling loadModelFromUrl(MODEL_URL, ...):
+    if (wllama) {
+      await wllama.exit();
+    }
+    wllama = new Wllama(WASM_PATHS);
+
     await wllama.loadModelFromUrl(MODEL_URL, {
       n_ctx: 2048,
       progressCallback: ({ loaded, total }) => {
@@ -704,6 +740,7 @@ async function loadModel() {
         el.loaderText.textContent = `Downloading model… ${Math.round(pct)}%`;
       },
     });
+
     modelReady = true;
     el.progressBar.style.width = "100%";
     el.statusDot.classList.add("ready");
@@ -712,7 +749,6 @@ async function loadModel() {
     toast("Model ready on this device");
   } catch (err) {
     console.error(err);
-    wllamaReady = null;
     el.loaderText.textContent = `Could not load the model. ${err?.message ?? "Check your connection and try again."}`;
     el.loadBtn.disabled = false;
     el.loadBtn.textContent = "Try again";
@@ -721,8 +757,6 @@ async function loadModel() {
     el.loaderBanner.classList.remove("is-loading");
   }
 }
-
-
 
 // Every request is one ChatML turn: system, then user, then the open assistant turn.
 function buildPrompt(userText) {
@@ -742,6 +776,10 @@ async function onSubmit(event) {
   }
 
   if (viewing) startNewChat({ keepInput: true });
+  if (!session.title) {
+    session.title = titleFrom([{ role: "user", text }]);
+    showTitle(session.title);
+  }
 
   const { temp, maxTokens } = window.SOLANCE_SETTINGS; // read live, for every message
   const tempValue = Number(temp);
@@ -751,9 +789,10 @@ async function onSubmit(event) {
   addMessage("user", text);
   const { row, bubble } = addMessage("assistant");
   row.classList.add("streaming");
-  scrollToLatest(false);
   replyBusy = true;
+  scrollToLatest(false);
   syncComposer();
+  saveDraft();
 
   let latest = "";
   let failure = null;
@@ -792,16 +831,17 @@ async function onSubmit(event) {
 
 function initChat() {
   session = readDraft();
-  el.chatTitle.value = session.title;
+  showTitle(session.title);
   renderProfile();
-  syncGreeting();
-  setInterval(syncGreeting, 60_000);
   renderTranscript(session.messages);
   renderChats();
   syncComposer();
   autoGrow();
+  syncGreeting();
+  setInterval(syncGreeting, 60_000);
 
-  // Sidebar
+  // Sidebar. The state is set once here and then changed only by the buttons below.
+  setSidebar(html.dataset.sidebar === "open", { remember: false });
   el.sidebarToggle.addEventListener("click", () => setSidebar(false));
   el.menuBtn.addEventListener("click", () => setSidebar(true));
   el.scrim.addEventListener("click", () => setSidebar(false));
@@ -809,7 +849,7 @@ function initChat() {
     if (e.key === "Escape" && mobileMedia.matches) setSidebar(false);
   });
   mobileMedia.addEventListener("change", () => {
-    setSidebar(!mobileMedia.matches && store.get(KEYS.sidebar) !== "closed");
+    setSidebar(!mobileMedia.matches && store.get(KEYS.sidebar) !== "closed", { remember: false });
   });
 
   // Chats
@@ -845,7 +885,7 @@ function initChat() {
   });
   el.userInput.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
-    e.preventDefault(); // Enter sends; Shift+Enter starts a new line
+    e.preventDefault(); // Enter sends. Shift+Enter starts a new line.
     submit();
   });
   document.querySelectorAll(".chip").forEach((chip) => {
@@ -861,7 +901,7 @@ function initChat() {
   el.scrollBtn.addEventListener("click", () => scrollToLatest(true));
   window.addEventListener("resize", autoGrow);
 
-  // Persistence: save the open chat whenever the page is left or hidden.
+  // Save the open chat whenever the page is left or hidden.
   window.addEventListener("pagehide", saveDraft);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) saveDraft();
@@ -871,38 +911,13 @@ function initChat() {
   });
 }
 
-/* ---------- Sign-in page ---------- */
+/* ---------- Sign-in page (Google only) ---------- */
 
 function initLogin() {
-  const prior = readProfile();
-  if (prior.name) el.guestName.value = prior.name;
-
-  const finish = () => location.replace("index.html");
-  const fail = (message) => { el.loginStatus.textContent = message; };
-  const note = (message) => {
-    el.googleNote.textContent = message;
-    el.googleNote.hidden = false;
-  };
-
-  el.guestForm.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const name = el.guestName.value.trim().slice(0, 40);
-    if (!name) {
-      fail("Enter a name, or choose “Continue without a name”.");
-      el.guestName.focus();
-      return;
-    }
-    writeProfile({ name, provider: "guest" });
-    finish();
-  });
-  el.guestSkip.addEventListener("click", () => {
-    writeProfile({ name: "", provider: "guest" });
-    finish();
-  });
-
   if (!GOOGLE_CLIENT_ID) {
     el.googleBox.hidden = true;
-    note("Google sign-in isn’t set up yet. Continue with a name below.");
+    el.googleNote.textContent = "Google sign-in isn’t set up yet. Add the client ID in ui.js.";
+    el.googleNote.hidden = false;
     return;
   }
 
@@ -915,16 +930,16 @@ function initLogin() {
       auto_select: false,
       callback: (response) => {
         const claims = decodeJwt(response.credential);
-        if (!claims) {
-          fail("Google sign-in couldn’t be read. Please try again.");
+        if (!claims || claims.aud !== GOOGLE_CLIENT_ID) {
+          el.loginStatus.textContent = "Google sign-in couldn’t be verified. Please try again.";
           return;
         }
         writeProfile({
+          provider: "google",
           name: claims.name || claims.given_name || "",
           picture: claims.picture || "",
-          provider: "google",
         });
-        finish();
+        location.replace("index.html");
       },
     });
     window.google.accounts.id.renderButton(el.googleBox, {
@@ -933,12 +948,14 @@ function initLogin() {
       size: "large",
       text: "continue_with",
       shape: "pill",
+      logo_alignment: "left",
       width: Math.min(el.googleBox.clientWidth || 320, 360),
     });
   };
   script.onerror = () => {
     el.googleBox.hidden = true;
-    note("Google sign-in needs an internet connection. Continue with a name below.");
+    el.googleNote.textContent = "Google sign-in needs an internet connection the first time.";
+    el.googleNote.hidden = false;
   };
   document.head.append(script);
 }
@@ -949,14 +966,9 @@ const setProfileStatus = (message) => { el.profileStatus.textContent = message; 
 
 function renderSettingsProfile() {
   const profile = readProfile();
-  const signed = isSignedIn();
   paintAvatar(el.settingsAvatar, profile);
-  el.settingsName.textContent = displayName() || (signed ? "Guest" : "Not signed in");
-  el.settingsSub.textContent = !signed
-    ? "Sign in to save your name and photo on this device."
-    : profile.provider === "google" ? "Signed in with Google" : "Guest · stored on this device";
-  el.settingsSignin.hidden = signed;
-  el.profileSignout.disabled = !signed;
+  el.settingsName.textContent = displayName() || "Signed in";
+  el.settingsSub.textContent = profile.provider === "google" ? "Signed in with Google" : "";
   el.profileRemove.disabled = !profile.picture;
 }
 
@@ -993,10 +1005,7 @@ function initSettings() {
   });
   el.profileSignout.addEventListener("click", () => armButton(el.profileSignout, () => {
     store.remove(KEYS.profile);
-    el.profileName.value = "";
-    setProfileStatus("");
-    renderSettingsProfile();
-    toast("Signed out on this device");
+    location.replace("login.html");
   }));
 
   document.querySelectorAll('input[name="theme"]').forEach((input) => {
@@ -1039,8 +1048,24 @@ function initAdvanced() {
   });
 }
 
-/* ---------- Start ---------- */
+/* ---------- Route guard and start ---------- */
+
+// Sign-in is compulsory. Signed-out visitors go to login.html, and signed-in visitors skip it.
+function routeAllowed() {
+  const signedIn = isSignedIn();
+  if (PAGE === "login") {
+    if (signedIn) location.replace("index.html");
+    return signedIn === false;
+  }
+  if (!signedIn) {
+    location.replace("login.html");
+    return false;
+  }
+  return true;
+}
 
 applyTheme(readTheme(), false);
-const boot = { chat: initChat, login: initLogin, settings: initSettings, advanced: initAdvanced };
-boot[PAGE]?.();
+if (routeAllowed()) {
+  const boot = { chat: initChat, login: initLogin, settings: initSettings, advanced: initAdvanced };
+  boot[PAGE]?.();
+}
