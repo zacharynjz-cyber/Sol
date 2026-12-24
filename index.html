@@ -18,7 +18,7 @@
       try {
         var session = JSON.parse(localStorage.getItem('solance.session') || 'null');
         var accounts = JSON.parse(localStorage.getItem('solance.accounts') || '{}');
-        if (!session || !accounts[session.id]) { location.replace('login.html'); return; }
+        if (!session || !accounts[session.id]) { location.replace('login.html?v=7'); return; }
         root.dataset.theme = localStorage.getItem('solance.theme') === 'light' ? 'light' : 'dark';
         var saved = localStorage.getItem('solance.sidebar');
         root.dataset.sidebar = !window.matchMedia('(max-width: 820px)').matches && saved !== 'closed' ? 'open' : 'closed';
