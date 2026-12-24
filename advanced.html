@@ -5,12 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0D1117" />
   <title>Advanced · Solance</title>
-  <link rel="stylesheet" href="style.css?v=5" />
+  <link rel="icon" href="logo.png" type="image/png" />
+  <link rel="stylesheet" href="style.css?v=7" />
   <script>
     (function () {
-      var t = null;
-      try { t = localStorage.getItem('solance.theme'); } catch (e) {}
-      document.documentElement.dataset.theme = t === 'light' ? 'light' : 'dark';
+      try {
+        var s = JSON.parse(localStorage.getItem('solance.session') || 'null');
+        var a = JSON.parse(localStorage.getItem('solance.accounts') || '{}');
+        if (!s || !a[s.id]) { location.replace('login.html'); return; }
+        document.documentElement.dataset.theme = localStorage.getItem('solance.theme') === 'light' ? 'light' : 'dark';
+      } catch (e) { location.replace('login.html'); }
     })();
   </script>
 </head>
@@ -20,27 +24,18 @@
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6" /></svg>
       Settings
     </a>
-    <h1 class="page-title">Advanced model settings</h1>
+    <h1 class="page-title">Advanced</h1>
   </header>
 
   <main class="page-main">
     <section class="card">
       <div class="field">
         <div class="field-head">
-          <label class="field-label" for="temp-slider">Temperature</label>
-          <output id="temp-value" for="temp-slider">0.1</output>
-        </div>
-        <input id="temp-slider" type="range" min="0" max="1" step="0.1" value="0.1" />
-        <p class="hint">Lower is more focused and repeatable. Higher is more varied.</p>
-      </div>
-
-      <div class="field">
-        <div class="field-head">
           <label class="field-label" for="max-tokens-slider">Max tokens</label>
-          <output id="max-tokens-value" for="max-tokens-slider">512</output>
+          <span id="max-tokens-value" class="value">512</span>
         </div>
         <input id="max-tokens-slider" type="range" min="128" max="2048" step="64" value="512" />
-        <p class="hint">The longest reply Solance will write. Longer replies take more time.</p>
+        <p class="hint">The longest reply Solance will write. Longer replies take more time. Temperature is under the message box in the chat.</p>
       </div>
     </section>
 
@@ -55,6 +50,6 @@
     </section>
   </main>
 
-  <script type="module" src="ui.js?v=5"></script>
+  <script type="module" src="ui.js?v=7"></script>
 </body>
 </html>
