@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0D1117" />
   <title>Sign in · Solance</title>
-  <link rel="stylesheet" href="style.css?v=5" />
+  <link rel="icon" href="logo.png" type="image/png" />
+  <link rel="stylesheet" href="style.css?v=6" />
   <script>
     (function () {
       var t = null;
@@ -16,36 +17,19 @@
 </head>
 <body class="auth" data-page="login">
   <main class="auth-card">
-    <a class="back auth-back" href="index.html">
-      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6" /></svg>
-      Chat
-    </a>
-
     <div class="auth-head">
-      <svg class="mark" viewBox="0 0 48 48" aria-hidden="true">
-        <ellipse class="ring" cx="24" cy="24" rx="20" ry="7.5" transform="rotate(-22 24 24)" />
-        <path class="star" d="M24 9Q25.2 22.8 39 24Q25.2 25.2 24 39Q22.8 25.2 9 24Q22.8 22.8 24 9Z" />
-      </svg>
+      <span class="logo lg"><img src="logo.png" alt="" /></span>
       <h1>Sign in to Solance</h1>
-      <p>Your name and photo are saved on this device. Chats stay in this browser.</p>
+      <p>Continue with Google to start. Your name and photo stay on this device, and your chats stay in this browser.</p>
     </div>
 
     <div id="google-box" class="google-box"></div>
     <p id="google-note" class="auth-note" hidden></p>
-
-    <div class="divider"><span>or</span></div>
-
-    <form id="guest-form" class="guest-form">
-      <label class="field-label" for="guest-name">Your name</label>
-      <input id="guest-name" type="text" maxlength="40" autocomplete="given-name"
-        placeholder="How should Solance greet you?" />
-      <button class="btn-gold" type="submit">Continue</button>
-    </form>
-    <button id="guest-skip" class="btn-link" type="button">Continue without a name</button>
-
     <p id="login-status" class="auth-status" role="status" aria-live="polite"></p>
+
+    <p class="auth-fine">Sign-in is needed the first time. After that, Solance opens straight away on this device, even offline.</p>
   </main>
 
-  <script type="module" src="ui.js?v=5"></script>
+  <script type="module" src="ui.js?v=6"></script>
 </body>
 </html>
