@@ -5,12 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0D1117" />
   <title>Settings · Solance</title>
-  <link rel="stylesheet" href="style.css?v=5" />
+  <link rel="icon" href="logo.png" type="image/png" />
+  <link rel="stylesheet" href="style.css?v=7" />
   <script>
     (function () {
-      var t = null;
-      try { t = localStorage.getItem('solance.theme'); } catch (e) {}
-      document.documentElement.dataset.theme = t === 'light' ? 'light' : 'dark';
+      try {
+        var s = JSON.parse(localStorage.getItem('solance.session') || 'null');
+        var a = JSON.parse(localStorage.getItem('solance.accounts') || '{}');
+        if (!s || !a[s.id]) { location.replace('login.html'); return; }
+        document.documentElement.dataset.theme = localStorage.getItem('solance.theme') === 'light' ? 'light' : 'dark';
+      } catch (e) { location.replace('login.html'); }
     })();
   </script>
 </head>
@@ -25,14 +29,13 @@
 
   <main class="page-main">
     <section id="profile" class="card">
-      <h2 class="card-title">Profile</h2>
+      <h2 class="card-title">Account</h2>
       <div class="profile-row">
         <span id="settings-avatar" class="avatar lg" aria-hidden="true"></span>
         <div class="profile-text">
-          <p id="settings-name" class="profile-big">Guest</p>
+          <p id="settings-name" class="profile-big">Account</p>
           <p id="settings-sub" class="hint"></p>
         </div>
-        <a id="settings-signin" class="btn" href="login.html" hidden>Sign in</a>
       </div>
 
       <div class="field">
@@ -44,9 +47,12 @@
         <label class="btn" for="profile-photo">Upload photo</label>
         <input id="profile-photo" class="sr-only" type="file" accept="image/*" />
         <button id="profile-remove" class="btn" type="button">Remove photo</button>
-        <button id="profile-signout" class="btn btn-danger" type="button" data-confirm="Sign out?">Sign out</button>
       </div>
       <p id="profile-status" class="hint" role="status" aria-live="polite"></p>
+
+      <div class="btn-row">
+        <button id="profile-signout" class="btn" type="button" data-confirm="Sign out?">Sign out</button>
+      </div>
     </section>
 
     <section class="card">
@@ -60,20 +66,22 @@
     <a class="card link-card" href="advanced.html">
       <div>
         <h2>Advanced model settings</h2>
-        <p>Temperature, response length and system prompt.</p>
+        <p>Response length and system prompt.</p>
       </div>
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
     </a>
 
     <section class="card">
       <h2 class="card-title">Data</h2>
-      <p class="hint">Chats and your profile are stored only in this browser.</p>
-      <div>
+      <p class="hint">Everything is stored only in this browser.</p>
+      <div class="btn-row">
         <button id="settings-clear-chats" class="btn btn-danger" type="button" data-confirm="Confirm?">Delete saved chats</button>
+        <button id="profile-delete" class="btn btn-danger" type="button" data-confirm="Delete account?">Delete account</button>
       </div>
+      <p class="hint">Deleting the account removes its name, password and chats from this device.</p>
     </section>
   </main>
 
-  <script type="module" src="ui.js?v=5"></script>
+  <script type="module" src="ui.js?v=7"></script>
 </body>
 </html>
