@@ -8,15 +8,15 @@
   <link rel="icon" href="logo.png" type="image/png" />
   <link rel="stylesheet" href="style.css?v=7" />
   <script>
-    (function () {
-      try {
-        var s = JSON.parse(localStorage.getItem('solance.session') || 'null');
-        var a = JSON.parse(localStorage.getItem('solance.accounts') || '{}');
-        if (!s || !a[s.id]) { location.replace('login.html'); return; }
-        document.documentElement.dataset.theme = localStorage.getItem('solance.theme') === 'light' ? 'light' : 'dark';
-      } catch (e) { location.replace('login.html'); }
-    })();
-  </script>
+  (function () {
+    try {
+      var s = JSON.parse(localStorage.getItem('solance.session') || 'null');
+      var a = JSON.parse(localStorage.getItem('solance.accounts') || '{}');
+      if (!s || !a[s.id]) { location.replace('login.html?v=7'); return; }
+      document.documentElement.dataset.theme = localStorage.getItem('solance.theme') === 'light' ? 'light' : 'dark';
+    } catch (e) { location.replace('login.html?v=7'); }
+  })();
+</script>
 </head>
 <body class="page" data-page="advanced">
   <header class="page-top">
