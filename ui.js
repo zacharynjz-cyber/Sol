@@ -23,7 +23,7 @@ const MODEL_URL = [
 // One version for both the JavaScript and the WebAssembly files. A mismatch between them can cause
 // errors deep inside the engine. Replace "2" with the exact version you installed, for example "2.3.0".
 // To find the latest, run: npm view @wllama/wllama version
-const WLLAMA_VERSION = "2";
+const WLLAMA_VERSION = "2.3.7";
 const WLLAMA_BASE = `https://cdn.jsdelivr.net/npm/@wllama/wllama@${WLLAMA_VERSION}/esm`;
 const WLLAMA_MODULE_URL = `${WLLAMA_BASE}/index.js`;
 const WASM_PATHS = {
