@@ -6,7 +6,7 @@
 
 /* ---------- Configuration ---------- */
 
-// The on-device engine. It is replaced each time a model loads.
+// The on-device engine. It is set only after a model has loaded successfully.
 let wllama = null;
 
 // Direct link to the .gguf model file. Swap models here.
@@ -20,10 +20,15 @@ const MODEL_URL = [
   "solance-1.5b-v1.1-Q4_K_M.gguf",
 ].join("/");
 
-const WLLAMA_MODULE_URL = "https://cdn.jsdelivr.net/npm/@wllama/wllama@2/esm/index.js";
+// One version for both the JavaScript and the WebAssembly files. A mismatch between them can cause
+// errors deep inside the engine. Replace "2" with the exact version you installed, for example "2.3.0".
+// To find the latest, run: npm view @wllama/wllama version
+const WLLAMA_VERSION = "2";
+const WLLAMA_BASE = `https://cdn.jsdelivr.net/npm/@wllama/wllama@${WLLAMA_VERSION}/esm`;
+const WLLAMA_MODULE_URL = `${WLLAMA_BASE}/index.js`;
 const WASM_PATHS = {
-  "single-thread/wllama.wasm": "https://cdn.jsdelivr.net/npm/@wllama/wllama@2/esm/single-thread/wllama.wasm",
-  "multi-thread/wllama.wasm": "https://cdn.jsdelivr.net/npm/@wllama/wllama@2/esm/multi-thread/wllama.wasm",
+  "single-thread/wllama.wasm": `${WLLAMA_BASE}/single-thread/wllama.wasm`,
+  "multi-thread/wllama.wasm": `${WLLAMA_BASE}/multi-thread/wllama.wasm`,
 };
 
 // Qwen ChatML end-of-turn and end-of-text token ids.
@@ -851,49 +856,189 @@ function playIntro() {
 
 /* ---------- Chat page: on-device engine (wllama) ---------- */
 
-async function loadModel() {
-  if (modelLoading || modelReady) return;
+// An error that records which step failed: check, import, create or load.
+class EngineError extends Error {
+  constructor(stage, message, cause) {
+    super(message, cause ? { cause } : undefined);
+    this.name = "EngineError";
+    this.stage = stage;
+  }
+}
 
-  if (!/\.gguf([?#]|$)/i.test(MODEL_URL)) {
-    el.loaderText.textContent = "The model link in ui.js isn’t a .gguf file.";
+const ENGINE_HINTS = {
+  check: "Check MODEL_URL and WLLAMA_VERSION in ui.js.",
+  import: "The engine script didn’t load. Check your connection, then reload the page.",
+  create: "The engine couldn’t start on this device. Reload the page and try again.",
+  load: "The model didn’t finish loading. It may be too large for this device’s memory, or the connection dropped.",
+};
+
+// Runs one step. Errors that aren't already EngineErrors are tagged with the step name.
+async function engineStep(stage, work) {
+  try {
+    return await work();
+  } catch (err) {
+    if (err instanceof EngineError) throw err;
+    throw new EngineError(stage, err?.message || String(err), err);
+  }
+}
+
+function setLoaderText(message) {
+  el.loaderText.textContent = message;
+}
+
+function environmentReport() {
+  return {
+    secureContext: window.isSecureContext,
+    crossOriginIsolated: window.crossOriginIsolated === true,
+    sharedArrayBuffer: typeof SharedArrayBuffer !== "undefined",
+    webAssembly: typeof WebAssembly === "object",
+    userAgent: navigator.userAgent,
+  };
+}
+
+// Returns a description of the problem, or null when the link looks right.
+function checkModelUrl(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return "MODEL_URL isn’t a valid web address.";
+  }
+  if (parsed.protocol !== "https:") return "MODEL_URL must start with https://.";
+  if (parsed.pathname.includes("/blob/")) {
+    return "MODEL_URL uses /blob/, which is the Hugging Face web page. Change it to /resolve/ so it points at the file.";
+  }
+  if (!parsed.pathname.includes("/resolve/")) {
+    return "MODEL_URL should contain /resolve/main/ for a Hugging Face file.";
+  }
+  if (!/\.gguf$/i.test(parsed.pathname)) return "MODEL_URL must end in a .gguf file name.";
+  return null;
+}
+
+// Confirms the single-thread engine file exists at the versioned URL before anything loads.
+// The multi-thread file is not used on GitHub Pages, so it is not checked.
+async function probeEngineFile() {
+  const url = WASM_PATHS["single-thread/wllama.wasm"];
+  let res;
+  try {
+    res = await fetch(url, { method: "HEAD" });
+  } catch (err) {
+    throw new EngineError("check", "Couldn’t reach the engine file on jsDelivr. Check your connection.", err);
+  }
+  if (!res.ok) {
+    throw new EngineError(
+      "check",
+      `The engine file returned ${res.status}. WLLAMA_VERSION in ui.js may not match a published @wllama/wllama version.`,
+    );
+  }
+  console.info("[Solance] engine file found:", url);
+}
+
+// Checks that the model link answers. A failed check here is only a warning, because the
+// real load reports the actual error.
+async function probeModel(url) {
+  let res;
+  try {
+    res = await fetch(url, { method: "HEAD" });
+  } catch (err) {
+    console.warn("[Solance] Couldn’t pre-check the model link. Loading will still be tried.", err);
     return;
   }
+  if ([401, 403, 404].includes(res.status)) {
+    throw new EngineError(
+      "check",
+      `The model link returned ${res.status}. Check the owner, repository and file name on Hugging Face, and make sure the repository is public.`,
+    );
+  }
+  console.info("[Solance] model link responded:", res.status);
+}
+
+// Loads the module and returns the Wllama class.
+async function importEngine() {
+  const mod = await engineStep("import", () => import(WLLAMA_MODULE_URL));
+  if (typeof mod.Wllama !== "function") {
+    throw new EngineError("import", "The engine script loaded but doesn’t export Wllama. Check WLLAMA_VERSION in ui.js.");
+  }
+  return mod.Wllama;
+}
+
+// exit() only makes sense on an engine that started. Errors are logged, never thrown, so cleanup
+// can't replace the error that actually caused the failure.
+async function safeExit(engine, reason) {
+  if (!engine || typeof engine.exit !== "function") return;
+  try {
+    await engine.exit();
+  } catch (err) {
+    console.warn(`[Solance] exit() after ${reason} failed. Ignored, so the load error is shown instead.`, err);
+  }
+}
+
+async function loadModel() {
+  if (modelLoading || modelReady) return;
 
   modelLoading = true;
   el.loadBtn.disabled = true;
   el.loadBtn.textContent = "Downloading…";
   el.loaderBanner.classList.add("is-loading");
-  el.loaderText.textContent = "Starting the engine…";
+  setLoaderText("Checking the engine and the model link…");
 
+  let candidate = null;
   try {
-    const { Wllama } = await import(WLLAMA_MODULE_URL);
+    console.info("[Solance] environment", environmentReport());
 
-    // Right before calling loadModelFromUrl(MODEL_URL, ...):
+    const problem = checkModelUrl(MODEL_URL);
+    if (problem) throw new EngineError("check", problem);
+
+    await probeEngineFile();
+    await probeModel(MODEL_URL);
+
+    const Wllama = await importEngine();
+
+    // Right before calling loadModelFromUrl(MODEL_URL, ...). `wllama` is only ever set after a
+    // successful load, so this exit is for an engine that really started.
     if (wllama) {
-      await wllama.exit();
+      await safeExit(wllama, "reloading");
     }
-    wllama = new Wllama(WASM_PATHS);
+    wllama = null;
 
-    await wllama.loadModelFromUrl(MODEL_URL, {
+    candidate = await engineStep("create", async () => new Wllama(WASM_PATHS));
+
+    setLoaderText("Downloading model…");
+    await engineStep("load", () => candidate.loadModelFromUrl(MODEL_URL, {
       n_ctx: 2048,
       progressCallback: ({ loaded, total }) => {
         const pct = total ? Math.min(100, (loaded / total) * 100) : 0;
         el.progressBar.style.width = `${pct.toFixed(1)}%`;
-        el.loaderText.textContent = `Downloading model… ${Math.round(pct)}%`;
+        setLoaderText(`Downloading model… ${Math.round(pct)}%`);
       },
-    });
+    }));
 
+    // Stored only after a successful load, so a failed attempt is never reused.
+    wllama = candidate;
+    candidate = null;
     modelReady = true;
     el.progressBar.style.width = "100%";
     el.statusDot.classList.add("ready");
     el.loaderBanner.classList.add("is-ready");
-    el.loaderText.textContent = "Ready. Replies are generated on this device.";
+    setLoaderText("Ready. Replies are generated on this device.");
+    console.info("[Solance] model loaded");
     toast("Model ready on this device");
   } catch (err) {
-    console.error(err);
-    el.loaderText.textContent = `Could not load the model. ${err?.message ?? "Check your connection and try again."}`;
+    const failure = err instanceof EngineError
+      ? err
+      : new EngineError("unknown", err?.message || String(err), err);
+
+    console.error(`[Solance] Model load failed at the "${failure.stage}" step: ${failure.message}`);
+    console.error("[Solance] Underlying error:", failure.cause ?? failure);
+
+    const hint = ENGINE_HINTS[failure.stage] ?? "";
+    setLoaderText(`Couldn’t load the model at the ${failure.stage} step. ${failure.message} ${hint}`.trim());
     el.loadBtn.disabled = false;
     el.loadBtn.textContent = "Try again";
+
+    // A failed engine is dropped. exit() is attempted only if it exists, and its errors are ignored.
+    await safeExit(candidate, "a failed load");
+    candidate = null;
   } finally {
     modelLoading = false;
     el.loaderBanner.classList.remove("is-loading");
