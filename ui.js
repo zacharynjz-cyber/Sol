@@ -1,7 +1,7 @@
 /* ui.js — Solance
    One script for every page. body[data-page] picks what runs:
    "chat" (index.html), "login" (login.html), "settings" and "advanced".
-   Accounts use a name and a password, kept on this device. You stay signed in until you sign out.
+   No sign-in is required. Chats and settings are kept in this browser.
    No build step and no dependencies. */
 
 /* ---------- Configuration ---------- */
@@ -30,11 +30,6 @@ const WASM_PATHS = {
 const STOP_TOKENS = [151645, 151643];
 const DEFAULT_PERSONA = "You are Solance, a helpful, accurate, and grounded AI assistant.";
 const MAX_SAVED_CHATS = 50;
-const MIN_PASSWORD = 8;
-const PBKDF2_ITERATIONS = 150000;
-
-// Names: 2–40 letters or numbers, with spaces, dots, dashes and apostrophes allowed after the first character.
-const NAME_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N} ._'’-]{1,39}$/u;
 
 // Markings under the temperature slider. Each one sets the real value.
 const TONES = [
@@ -62,8 +57,9 @@ const KEYS = Object.freeze({
   temp: "solance.temp",
   maxTokens: "solance.maxTokens",
   systemPrompt: "solance.systemPrompt",
-  accounts: "solance.accounts",
-  session: "solance.session",
+  profile: "solance.profile",
+  chats: "solance.chats",
+  draft: "solance.draft",
 });
 
 /* ---------- Setup ---------- */
@@ -110,17 +106,6 @@ const el = {
   cutscene: $("cutscene"),
   csSkip: $("cs-skip"),
   csContinue: $("cs-continue"),
-  tabSignin: $("tab-signin"),
-  tabCreate: $("tab-create"),
-  authTitle: $("auth-title"),
-  authSub: $("auth-sub"),
-  authForm: $("auth-form"),
-  authName: $("auth-name"),
-  authPass: $("auth-pass"),
-  authPass2: $("auth-pass2"),
-  confirmRow: $("confirm-row"),
-  authSubmit: $("auth-submit"),
-  authStatus: $("auth-status"),
   settingsAvatar: $("settings-avatar"),
   settingsName: $("settings-name"),
   settingsSub: $("settings-sub"),
@@ -297,113 +282,20 @@ function commit(patch) {
   window.dispatchEvent(new CustomEvent("solance:settings", { detail: { ...window.SOLANCE_SETTINGS } }));
 }
 
-/* ---------- Accounts ---------- */
+/* ---------- Profile (local only, no sign-in) ---------- */
 
-const readAccounts = () => {
-  const all = store.getJSON(KEYS.accounts, {});
-  return all && typeof all === "object" ? all : {};
+const readProfile = () => {
+  const p = store.getJSON(KEYS.profile, null);
+  return p && typeof p === "object" ? p : {};
 };
-const writeAccounts = (all) => store.setJSON(KEYS.accounts, all);
-const accountIdFor = (name) => name.trim().toLowerCase();
-
-// Checks the object's own keys only, so a name such as "constructor" is not mistaken for an account.
-const ownAccount = (all, id) => (Object.prototype.hasOwnProperty.call(all, id) ? all[id] : null);
-
-function currentAccount() {
-  const session = store.getJSON(KEYS.session, null);
-  return session?.id ? ownAccount(readAccounts(), session.id) : null;
-}
-
-const isSignedIn = () => Boolean(currentAccount());
-const displayName = () => (currentAccount()?.name || "").trim();
+const writeProfile = (patch) => store.setJSON(KEYS.profile, { ...readProfile(), ...patch });
+const displayName = () => (readProfile().name || "").trim();
 const firstName = () => displayName().split(/\s+/)[0] || "";
-const chatsKey = () => `solance.chats.${currentAccount()?.id ?? "none"}`;
-const draftKey = () => `solance.draft.${currentAccount()?.id ?? "none"}`;
 
-function updateAccount(patch) {
-  const account = currentAccount();
-  if (!account) return;
-  const all = readAccounts();
-  all[account.id] = { ...account, ...patch };
-  writeAccounts(all);
-}
-
-const toBase64 = (bytes) => btoa(String.fromCharCode(...bytes));
-const fromBase64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
-
-// The password is never stored. Only a salted PBKDF2 hash is kept, so sign-in can check it.
-async function hashPassword(password, salt) {
-  if (!window.crypto?.subtle) {
-    throw new Error("This browser can’t protect passwords here. Open Solance over HTTPS.");
-  }
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits(
-    { name: "PBKDF2", hash: "SHA-256", salt, iterations: PBKDF2_ITERATIONS },
-    key,
-    256,
-  );
-  return toBase64(new Uint8Array(bits));
-}
-
-async function createAccount(name, password) {
-  const clean = name.trim();
-  if (!NAME_PATTERN.test(clean)) return "Use 2–40 letters or numbers for your name.";
-  const id = accountIdFor(clean);
-  const all = readAccounts();
-  if (ownAccount(all, id)) return "That name already has an account on this device. Sign in instead.";
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  all[id] = {
-    id,
-    name: clean,
-    salt: toBase64(salt),
-    hash: await hashPassword(password, salt),
-    picture: "",
-    created: Date.now(),
-  };
-  writeAccounts(all);
-  store.setJSON(KEYS.session, { id });
-  return null;
-}
-
-async function signIn(name, password) {
-  const id = accountIdFor(name);
-  const account = ownAccount(readAccounts(), id);
-  if (!account) return "No account with that name on this device. Create one instead.";
-  const hash = await hashPassword(password, fromBase64(account.salt));
-  if (hash !== account.hash) return "That password isn’t right.";
-  store.setJSON(KEYS.session, { id });
-  return null;
-}
-
-function signOut() {
-  store.remove(KEYS.session);
-  location.replace("login.html");
-}
-
-function deleteAccount() {
-  const account = currentAccount();
-  if (!account) return;
-  const all = readAccounts();
-  delete all[account.id];
-  writeAccounts(all);
-  store.remove(`solance.chats.${account.id}`);
-  store.remove(`solance.draft.${account.id}`);
-  store.remove(KEYS.session);
-  location.replace("login.html");
-}
-
-// Settings and chat need a signed-in account. The sign-in page sends signed-in users onward.
-function routeAllowed() {
-  const signed = isSignedIn();
-  if (PAGE === "login") {
-    if (signed) location.replace("index.html");
-    return !signed;
-  }
-  if (!signed) {
-    location.replace("login.html");
-    return false;
-  }
-  return true;
+function renderProfile() {
+  const profile = readProfile();
+  paintAvatar(el.profileAvatar, profile);
+  el.profileLabel.textContent = displayName() || "Account";
 }
 
 /* ---------- Greetings ---------- */
@@ -459,10 +351,10 @@ let modelLoading = false;
 let introFinish = null;   // ends the cutscene early when set
 
 const readChats = () => {
-  const list = store.getJSON(chatsKey(), []);
+  const list = store.getJSON(KEYS.chats, []);
   return Array.isArray(list) ? list : [];
 };
-const writeChats = (list) => store.setJSON(chatsKey(), list);
+const writeChats = (list) => store.setJSON(KEYS.chats, list);
 
 const titleFrom = (messages) => {
   const first = messages.find((m) => m.role === "user")?.text ?? "";
@@ -475,7 +367,7 @@ function showTitle(value) {
 }
 
 function readDraft() {
-  const draft = store.getJSON(draftKey(), null);
+  const draft = store.getJSON(KEYS.draft, null);
   if (!draft || !Array.isArray(draft.messages)) return blankChat();
   return { title: String(draft.title || ""), messages: draft.messages, date: Number(draft.date) || 0 };
 }
@@ -495,8 +387,8 @@ function saveDraft() {
   if (viewing) return;
   live.messages = readTranscript();
   if (live.messages.length && !live.date) live.date = Date.now();
-  if (live.messages.length || live.title) store.setJSON(draftKey(), live);
-  else store.remove(draftKey());
+  if (live.messages.length || live.title) store.setJSON(KEYS.draft, live);
+  else store.remove(KEYS.draft);
 }
 
 function scheduleDraftSave() {
@@ -518,7 +410,7 @@ function archiveLive() {
     writeChats(chats.slice(0, MAX_SAVED_CHATS));
   }
   live = blankChat();
-  store.remove(draftKey());
+  store.remove(KEYS.draft);
 }
 
 /* ---------- Chat page: sidebar, lists and switching ---------- */
@@ -528,12 +420,6 @@ function setSidebar(open, { remember = true } = {}) {
   el.sidebarToggle?.setAttribute("aria-expanded", String(open));
   el.menuBtn?.setAttribute("aria-expanded", String(open));
   if (remember && !mobileMedia.matches) store.set(KEYS.sidebar, open ? "open" : "closed");
-}
-
-function renderProfile() {
-  const account = currentAccount();
-  paintAvatar(el.profileAvatar, account);
-  el.profileLabel.textContent = displayName() || "Account";
 }
 
 function chatItem({ id, title, date, count, active, live: isLive }) {
@@ -1014,76 +900,13 @@ async function loadModel() {
   }
 }
 
-/* ---------- Sign-in page ---------- */
-
-let authMode = "signin";
-
-function setAuthBusy(busy) {
-  el.authSubmit.disabled = busy;
-  el.authSubmit.textContent = busy ? "Please wait…"
-    : authMode === "create" ? "Create account" : "Sign in";
-}
-
-function setAuthMode(mode) {
-  authMode = mode;
-  const create = mode === "create";
-  el.tabSignin.setAttribute("aria-selected", String(!create));
-  el.tabCreate.setAttribute("aria-selected", String(create));
-  el.confirmRow.hidden = !create;
-  el.authPass.setAttribute("autocomplete", create ? "new-password" : "current-password");
-  el.authTitle.textContent = create ? "Create your account" : "Welcome back";
-  el.authSub.textContent = create
-    ? "Pick a name and a password. You’ll stay signed in on this device until you sign out."
-    : "Sign in with the name and password you chose.";
-  el.authStatus.textContent = "";
-  setAuthBusy(false);
-}
-
-function initLogin() {
-  setAuthMode("signin");
-  el.tabSignin.addEventListener("click", () => setAuthMode("signin"));
-  el.tabCreate.addEventListener("click", () => setAuthMode("create"));
-
-  el.authForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const name = el.authName.value.trim();
-    const password = el.authPass.value;
-    const fail = (message) => { el.authStatus.textContent = message; };
-
-    if (!name) return fail("Enter your name.");
-    if (password.length < MIN_PASSWORD) return fail(`Use at least ${MIN_PASSWORD} characters for your password.`);
-    if (authMode === "create" && password !== el.authPass2.value) return fail("The two passwords don’t match.");
-
-    fail("");
-    setAuthBusy(true);
-    try {
-      const error = authMode === "create"
-        ? await createAccount(name, password)
-        : await signIn(name, password);
-      if (error) {
-        fail(error);
-        setAuthBusy(false);
-        return;
-      }
-      location.replace("index.html");
-    } catch (err) {
-      fail(err?.message || "Something went wrong. Please try again.");
-      setAuthBusy(false);
-    }
-  });
-}
-
 /* ---------- Chat page: setup ---------- */
-
-function renderChatHead() {
-  renderProfile();
-  syncGreeting();
-}
 
 function initChat() {
   live = readDraft();
   showTitle(live.title);
-  renderChatHead();
+  renderProfile();
+  syncGreeting();
   renderTranscript(live.messages);
   renderChats();
   buildTone();
@@ -1180,14 +1003,11 @@ function initChat() {
 const setProfileStatus = (message) => { el.profileStatus.textContent = message; };
 
 function renderSettingsProfile() {
-  const account = currentAccount();
-  if (!account) return;
-  paintAvatar(el.settingsAvatar, account);
-  el.settingsName.textContent = account.name;
-  el.settingsSub.textContent = `Account created ${new Date(account.created).toLocaleDateString(undefined, {
-    month: "short", day: "numeric", year: "numeric",
-  })}`;
-  el.profileRemove.disabled = !account.picture;
+  const profile = readProfile();
+  paintAvatar(el.settingsAvatar, profile);
+  el.settingsName.textContent = displayName() || "Account";
+  el.settingsSub.textContent = "Stored only in this browser";
+  el.profileRemove.disabled = !profile.picture;
 }
 
 async function onPhotoPicked() {
@@ -1199,7 +1019,7 @@ async function onPhotoPicked() {
     return;
   }
   try {
-    updateAccount({ picture: await squarePhoto(file, 160) });
+    writeProfile({ picture: await squarePhoto(file, 160) });
     setProfileStatus("Photo saved on this device.");
     renderSettingsProfile();
   } catch {
@@ -1213,18 +1033,31 @@ function initSettings() {
 
   el.profileName.addEventListener("change", () => {
     const name = el.profileName.value.trim().slice(0, 40);
-    if (name && NAME_PATTERN.test(name)) updateAccount({ name });
-    else setProfileStatus("Use 2–40 letters or numbers for your name.");
+    writeProfile({ name });
+    setProfileStatus(name ? "Name saved on this device." : "Name cleared.");
     renderSettingsProfile();
   });
   el.profilePhoto.addEventListener("change", onPhotoPicked);
   el.profileRemove.addEventListener("click", () => {
-    updateAccount({ picture: "" });
+    writeProfile({ picture: "" });
     setProfileStatus("Photo removed.");
     renderSettingsProfile();
   });
-  el.profileSignout.addEventListener("click", () => armButton(el.profileSignout, signOut));
-  el.profileDelete.addEventListener("click", () => armButton(el.profileDelete, deleteAccount));
+
+  // Signing out and deleting the account are gone. The two buttons below reset local data instead.
+  el.profileSignout.textContent = "Reset name and photo";
+  el.profileSignout.addEventListener("click", () => armButton(el.profileSignout, () => {
+    store.remove(KEYS.profile);
+    el.profileName.value = "";
+    setProfileStatus("Name and photo reset.");
+    renderSettingsProfile();
+  }));
+  el.profileDelete.textContent = "Delete all local data";
+  el.profileDelete.addEventListener("click", () => armButton(el.profileDelete, () => {
+    [KEYS.profile, KEYS.chats, KEYS.draft, KEYS.systemPrompt].forEach((key) => store.remove(key));
+    toast("Local data deleted");
+    setTimeout(() => location.replace("index.html"), 600);
+  }));
 
   document.querySelectorAll('input[name="theme"]').forEach((input) => {
     input.addEventListener("change", () => applyTheme(input.value));
@@ -1262,7 +1095,5 @@ function initAdvanced() {
 /* ---------- Start ---------- */
 
 applyTheme(readTheme(), false);
-if (routeAllowed()) {
-  const boot = { chat: initChat, login: initLogin, settings: initSettings, advanced: initAdvanced };
-  boot[PAGE]?.();
-}
+const boot = { chat: initChat, settings: initSettings, advanced: initAdvanced };
+boot[PAGE]?.();
