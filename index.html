@@ -12,14 +12,15 @@
   <link rel="stylesheet" href="style.css?v=7" />
 
   <!-- Before first paint: send signed-out visitors to sign in, then apply theme and sidebar. -->
-  <script>
+  <<script>
   (function () {
+    var root = document.documentElement;
     try {
-      var s = JSON.parse(localStorage.getItem('solance.session') || 'null');
-      var a = JSON.parse(localStorage.getItem('solance.accounts') || '{}');
-      if (!s || !a[s.id]) { location.replace('login.html?v=7'); return; }
-      document.documentElement.dataset.theme = localStorage.getItem('solance.theme') === 'light' ? 'light' : 'dark';
-    } catch (e) { location.replace('login.html?v=7'); }
+      root.dataset.theme = localStorage.getItem('solance.theme') === 'light' ? 'light' : 'dark';
+      var saved = localStorage.getItem('solance.sidebar');
+      var mobile = window.matchMedia('(max-width: 820px)').matches;
+      root.dataset.sidebar = !mobile && saved !== 'closed' ? 'open' : 'closed';
+    } catch (e) {}
   })();
 </script>
 </head>
