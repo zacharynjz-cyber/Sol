@@ -9,26 +9,46 @@
 // The on-device engine. It is set only after a model has loaded successfully.
 let wllama = null;
 
-// Direct link to the .gguf model file. Swap models here.
-const MODEL_URL = [
+// Device detection. Phones and tablets get the smaller model by default.
+const isMobileOrTablet =
+  /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+// Hugging Face file links. The /resolve/main/ form points at the file itself.
+const hfFile = (fileName) => [
   "https:/",
   "huggingface.co",
   "Sol-ance",
   "solance-1.5b-v1.1-GGUF",
   "resolve",
   "main",
-  "solance-1.5b-v1.1-Q4_K_M.gguf",
+  fileName,
 ].join("/");
 
-// One version for both the JavaScript and the WebAssembly files. A mismatch between them can cause
-// errors deep inside the engine. Replace "2" with the exact version you installed, for example "2.3.0".
-// To find the latest, run: npm view @wllama/wllama version
+const MODEL_FULL_URL = hfFile("solance-1.5b-v1.1-Q4_K_M.gguf");   // about 940 MB, desktop
+const MODEL_LIGHT_URL = hfFile("solance-1.5b-v1.1-IQ3_M.gguf");   // about 680 MB, phones and fallback
+
+const modelUrlFor = (tier) => (tier === "light" ? MODEL_LIGHT_URL : MODEL_FULL_URL);
+
+// One version for both the JavaScript and the WebAssembly files. They must match.
 const WLLAMA_VERSION = "2.3.7";
 const WLLAMA_BASE = `https://cdn.jsdelivr.net/npm/@wllama/wllama@${WLLAMA_VERSION}/esm`;
 const WLLAMA_MODULE_URL = `${WLLAMA_BASE}/index.js`;
 const WASM_PATHS = {
   "single-thread/wllama.wasm": `${WLLAMA_BASE}/single-thread/wllama.wasm`,
   "multi-thread/wllama.wasm": `${WLLAMA_BASE}/multi-thread/wllama.wasm`,
+};
+
+// Smaller context on phones and tablets, because the context memory adds to the model's own memory.
+const N_CTX_DESKTOP = 2048;
+const N_CTX_MOBILE = 1024;
+
+// Memory-saving options passed to loadModelFromUrl. A quantised V cache usually needs flash attention.
+// If the engine rejects cache_type_v, delete that line and keep the rest.
+const MEMORY_OPTIONS = {
+  n_batch: 256,
+  cache_type_k: "q8_0",
+  cache_type_v: "q8_0",
 };
 
 // Qwen ChatML end-of-turn and end-of-text token ids.
@@ -65,6 +85,7 @@ const KEYS = Object.freeze({
   profile: "solance.profile",
   chats: "solance.chats",
   draft: "solance.draft",
+  modelTier: "solance.modelTier",
 });
 
 /* ---------- Setup ---------- */
@@ -866,11 +887,24 @@ class EngineError extends Error {
 }
 
 const ENGINE_HINTS = {
-  check: "Check MODEL_URL and WLLAMA_VERSION in ui.js.",
+  check: "Check the model link and WLLAMA_VERSION in ui.js.",
   import: "The engine script didn’t load. Check your connection, then reload the page.",
   create: "The engine couldn’t start on this device. Reload the page and try again.",
-  load: "The model didn’t finish loading. It may be too large for this device’s memory, or the connection dropped.",
+  load: "The model didn’t finish loading. Check your connection, then try again.",
 };
+
+const MEMORY_HINT =
+  "This device couldn’t hold the model, even the smaller one. Close other tabs and try again, or use a device with more memory.";
+
+// Messages that point to running out of memory or a buffer that is too large.
+const MEMORY_ERROR = /length out of range|out of memory|cannot allocate|allocation failed|memory/i;
+
+// True when the failure came from the device running out of memory.
+function isMemoryFailure(err) {
+  const root = err?.cause ?? err;
+  if (root instanceof RangeError) return true;
+  return MEMORY_ERROR.test(String(root?.message ?? root ?? ""));
+}
 
 // Runs one step. Errors that aren't already EngineErrors are tagged with the step name.
 async function engineStep(stage, work) {
@@ -892,6 +926,8 @@ function environmentReport() {
     crossOriginIsolated: window.crossOriginIsolated === true,
     sharedArrayBuffer: typeof SharedArrayBuffer !== "undefined",
     webAssembly: typeof WebAssembly === "object",
+    deviceMemory: navigator.deviceMemory ?? null,
+    mobileOrTablet: isMobileOrTablet,
     userAgent: navigator.userAgent,
   };
 }
@@ -902,21 +938,20 @@ function checkModelUrl(url) {
   try {
     parsed = new URL(url);
   } catch {
-    return "MODEL_URL isn’t a valid web address.";
+    return "The model link isn’t a valid web address.";
   }
-  if (parsed.protocol !== "https:") return "MODEL_URL must start with https://.";
+  if (parsed.protocol !== "https:") return "The model link must start with https://.";
   if (parsed.pathname.includes("/blob/")) {
-    return "MODEL_URL uses /blob/, which is the Hugging Face web page. Change it to /resolve/ so it points at the file.";
+    return "The model link uses /blob/, which is the Hugging Face web page. Change it to /resolve/ so it points at the file.";
   }
   if (!parsed.pathname.includes("/resolve/")) {
-    return "MODEL_URL should contain /resolve/main/ for a Hugging Face file.";
+    return "The model link should contain /resolve/main/ for a Hugging Face file.";
   }
-  if (!/\.gguf$/i.test(parsed.pathname)) return "MODEL_URL must end in a .gguf file name.";
+  if (!/\.gguf$/i.test(parsed.pathname)) return "The model link must end in a .gguf file name.";
   return null;
 }
 
 // Confirms the single-thread engine file exists at the versioned URL before anything loads.
-// The multi-thread file is not used on GitHub Pages, so it is not checked.
 async function probeEngineFile() {
   const url = WASM_PATHS["single-thread/wllama.wasm"];
   let res;
@@ -934,8 +969,7 @@ async function probeEngineFile() {
   console.info("[Solance] engine file found:", url);
 }
 
-// Checks that the model link answers. A failed check here is only a warning, because the
-// real load reports the actual error.
+// Checks that the model link answers. Only a clear "not found" or "forbidden" stops the load here.
 async function probeModel(url) {
   let res;
   try {
@@ -947,7 +981,7 @@ async function probeModel(url) {
   if ([401, 403, 404].includes(res.status)) {
     throw new EngineError(
       "check",
-      `The model link returned ${res.status}. Check the owner, repository and file name on Hugging Face, and make sure the repository is public.`,
+      `The model link returned ${res.status}. Check the file name on Hugging Face, and make sure the repository is public.`,
     );
   }
   console.info("[Solance] model link responded:", res.status);
@@ -973,6 +1007,108 @@ async function safeExit(engine, reason) {
   }
 }
 
+// Removes any cached copy of a model file, so a failed attempt doesn't leave hundreds of megabytes behind.
+async function clearPartialModel(url) {
+  const fileName = decodeURIComponent(new URL(url).pathname.split("/").pop() || "");
+  if (!fileName) return;
+
+  try {
+    if (typeof caches !== "undefined") {
+      for (const cacheName of await caches.keys()) {
+        const cache = await caches.open(cacheName);
+        for (const request of await cache.keys()) {
+          if (request.url.includes(fileName)) await cache.delete(request);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("[Solance] Couldn’t clear the Cache Storage copy.", err);
+  }
+
+  try {
+    const root = await navigator.storage?.getDirectory?.();
+    if (root?.values) {
+      const names = [];
+      for await (const entry of root.values()) {
+        if (entry.name.includes(fileName)) names.push(entry.name);
+      }
+      for (const name of names) await root.removeEntry(name, { recursive: true });
+    }
+  } catch (err) {
+    console.warn("[Solance] Couldn’t clear the private file copy.", err);
+  }
+}
+
+// Which model a device should start with. A device that needed the smaller model keeps using it.
+function chooseTier() {
+  const remembered = store.get(KEYS.modelTier);
+  if (remembered === "full" || remembered === "light") return remembered;
+  return isMobileOrTablet ? "light" : "full";
+}
+
+// The attempts for one load. At most one retry, and only on a memory failure.
+function planAttempts(tier) {
+  const nCtx = isMobileOrTablet ? N_CTX_MOBILE : N_CTX_DESKTOP;
+  const primary = {
+    tier,
+    url: modelUrlFor(tier),
+    nCtx,
+    label: tier === "light" ? "lighter model" : "full model",
+  };
+  if (tier === "full") {
+    return [primary, { tier: "light", url: MODEL_LIGHT_URL, nCtx, label: "lighter model" }];
+  }
+  // Already on the lighter model: retry with a smaller context. The context only shrinks the
+  // working memory, so this helps less than switching models does.
+  return [primary, { tier: "light", url: MODEL_LIGHT_URL, nCtx: 512, label: "lighter model" }];
+}
+
+// Creates a new engine and loads one model into it. A failed engine is dropped, never reused.
+async function createAndLoad(Wllama, attempt) {
+  console.info(`[Solance] loading the ${attempt.label} with n_ctx ${attempt.nCtx}`, attempt.url);
+  const engine = await engineStep("create", async () => new Wllama(WASM_PATHS));
+  try {
+    setLoaderText(`Downloading the ${attempt.label}…`);
+    await engineStep("load", () => engine.loadModelFromUrl(attempt.url, {
+      n_ctx: attempt.nCtx,
+      ...MEMORY_OPTIONS,
+      progressCallback: ({ loaded, total }) => {
+        const pct = total ? Math.min(100, (loaded / total) * 100) : 0;
+        el.progressBar.style.width = `${pct.toFixed(1)}%`;
+        setLoaderText(`Downloading the ${attempt.label}… ${Math.round(pct)}%`);
+      },
+    }));
+    return engine;
+  } catch (err) {
+    await safeExit(engine, "a failed load");
+    throw err;
+  }
+}
+
+// Tries the planned attempts in order. On a memory failure it clears the partial download and
+// moves to the next attempt. Other errors are thrown at once.
+async function loadWithFallback(Wllama, tier) {
+  const attempts = planAttempts(tier);
+  for (let i = 0; i < attempts.length; i += 1) {
+    const attempt = attempts[i];
+    try {
+      const engine = await createAndLoad(Wllama, attempt);
+      // Remember the lighter model only after it has actually worked.
+      if (i > 0) store.set(KEYS.modelTier, attempt.tier);
+      return engine;
+    } catch (err) {
+      if (!isMemoryFailure(err)) throw err;
+      await clearPartialModel(attempt.url);
+      el.progressBar.style.width = "0%";
+      if (i === attempts.length - 1) throw err;
+      const next = attempts[i + 1];
+      console.warn(`[Solance] The ${attempt.label} ran out of memory. Trying the ${next.label} at n_ctx ${next.nCtx}.`, err);
+      setLoaderText("This device can’t hold that model. Trying a smaller setting…");
+    }
+  }
+  throw new EngineError("load", "No model attempt was made.");
+}
+
 async function loadModel() {
   if (modelLoading || modelReady) return;
 
@@ -982,40 +1118,30 @@ async function loadModel() {
   el.loaderBanner.classList.add("is-loading");
   setLoaderText("Checking the engine and the model link…");
 
-  let candidate = null;
   try {
-    console.info("[Solance] environment", environmentReport());
+    const tier = chooseTier();
+    console.info("[Solance] environment", { ...environmentReport(), tier });
 
-    const problem = checkModelUrl(MODEL_URL);
-    if (problem) throw new EngineError("check", problem);
+    for (const url of [MODEL_FULL_URL, MODEL_LIGHT_URL]) {
+      const problem = checkModelUrl(url);
+      if (problem) throw new EngineError("check", problem);
+    }
 
     await probeEngineFile();
-    await probeModel(MODEL_URL);
+    await probeModel(modelUrlFor(tier));
 
     const Wllama = await importEngine();
 
-    // Right before calling loadModelFromUrl(MODEL_URL, ...). `wllama` is only ever set after a
-    // successful load, so this exit is for an engine that really started.
+    // Before loading, drop any engine left over from an earlier load.
     if (wllama) {
       await safeExit(wllama, "reloading");
     }
     wllama = null;
 
-    candidate = await engineStep("create", async () => new Wllama(WASM_PATHS));
+    const engine = await loadWithFallback(Wllama, tier);
 
-    setLoaderText("Downloading model…");
-    await engineStep("load", () => candidate.loadModelFromUrl(MODEL_URL, {
-      n_ctx: 2048,
-      progressCallback: ({ loaded, total }) => {
-        const pct = total ? Math.min(100, (loaded / total) * 100) : 0;
-        el.progressBar.style.width = `${pct.toFixed(1)}%`;
-        setLoaderText(`Downloading model… ${Math.round(pct)}%`);
-      },
-    }));
-
-    // Stored only after a successful load, so a failed attempt is never reused.
-    wllama = candidate;
-    candidate = null;
+    // Stored only after a successful load, so a failed engine is never reused.
+    wllama = engine;
     modelReady = true;
     el.progressBar.style.width = "100%";
     el.statusDot.classList.add("ready");
@@ -1027,18 +1153,15 @@ async function loadModel() {
     const failure = err instanceof EngineError
       ? err
       : new EngineError("unknown", err?.message || String(err), err);
+    const memory = isMemoryFailure(failure);
 
     console.error(`[Solance] Model load failed at the "${failure.stage}" step: ${failure.message}`);
     console.error("[Solance] Underlying error:", failure.cause ?? failure);
 
-    const hint = ENGINE_HINTS[failure.stage] ?? "";
+    const hint = memory ? MEMORY_HINT : (ENGINE_HINTS[failure.stage] ?? "");
     setLoaderText(`Couldn’t load the model at the ${failure.stage} step. ${failure.message} ${hint}`.trim());
     el.loadBtn.disabled = false;
     el.loadBtn.textContent = "Try again";
-
-    // A failed engine is dropped. exit() is attempted only if it exists, and its errors are ignored.
-    await safeExit(candidate, "a failed load");
-    candidate = null;
   } finally {
     modelLoading = false;
     el.loaderBanner.classList.remove("is-loading");
@@ -1199,7 +1322,8 @@ function initSettings() {
   }));
   el.profileDelete.textContent = "Delete all local data";
   el.profileDelete.addEventListener("click", () => armButton(el.profileDelete, () => {
-    [KEYS.profile, KEYS.chats, KEYS.draft, KEYS.systemPrompt].forEach((key) => store.remove(key));
+    [KEYS.profile, KEYS.chats, KEYS.draft, KEYS.systemPrompt, KEYS.modelTier]
+      .forEach((key) => store.remove(key));
     toast("Local data deleted");
     setTimeout(() => location.replace("index.html"), 600);
   }));
