@@ -1,6 +1,8 @@
 /* ui.js — Solance
    One script for every page. body[data-page] picks what runs:
-   "chat" (index.html), "login" (login.html), "settings" and "advanced".
+   "chat" (index.html), "settings" and "advanced".
+   Two answer modes, Fast and Deep Research, each with its own model.
+   Optional reference documents go to the model in the trained [Doc N] format.
    No sign-in is required. Chats and settings are kept in this browser.
    No build step and no dependencies. */
 
@@ -9,26 +11,61 @@
 // The on-device engine. It is set only after a model has loaded successfully.
 let wllama = null;
 
-// Device detection. Phones and tablets get the smaller model by default.
+// Phones and tablets load the sharded files, which avoid Safari's single-buffer limit.
 const isMobileOrTablet =
   /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
-// Hugging Face file links. The /resolve/main/ form points at the file itself.
-const hfFile = (fileName) => [
-  "https:/",
-  "huggingface.co",
-  "Sol-ance",
-  "solance-1.5b-v1.1-GGUF",
-  "resolve",
-  "main",
-  fileName,
-].join("/");
+// Builds a Hugging Face file link. The /resolve/main/ form points at the file itself.
+const hfFile = (repo, fileName) => ["https:/", "huggingface.co", repo, "resolve", "main", fileName].join("/");
 
-const MODEL_FULL_URL = hfFile("solance-1.5b-v1.1-Q4_K_M.gguf");   // about 940 MB, desktop
-const MODEL_LIGHT_URL = hfFile("solance-1.5b-v1.1-IQ3_M.gguf");   // about 680 MB, phones and fallback
+// Each mode's repository on Hugging Face.
+const MODEL_REPOS = {
+  fast: "Sol-ance/solance-3b-v2-fast-GGUF",
+  deep: "Sol-ance/solance-3b-v2-deep-GGUF",
+};
 
-const modelUrlFor = (tier) => (tier === "light" ? MODEL_LIGHT_URL : MODEL_FULL_URL);
+// File names inside each repository, copied from its Files tab.
+// Desktop uses one file. Phones and tablets use four shards, listed in order.
+// Any name still starting with FILL_IN stops loading and tells you which one.
+const MODEL_FILES = {
+  fast: {
+    desktop: "FILL_IN_fast_Q4_K_M.gguf",
+    mobile: [
+      "FILL_IN_fast_IQ3_M-00001-of-00004.gguf",
+      "FILL_IN_fast_IQ3_M-00002-of-00004.gguf",
+      "FILL_IN_fast_IQ3_M-00003-of-00004.gguf",
+      "FILL_IN_fast_IQ3_M-00004-of-00004.gguf",
+    ],
+  },
+  deep: {
+    desktop: "FILL_IN_deep_Q4_K_M.gguf",
+    mobile: [
+      "FILL_IN_deep_IQ3_M-00001-of-00004.gguf",
+      "FILL_IN_deep_IQ3_M-00002-of-00004.gguf",
+      "FILL_IN_deep_IQ3_M-00003-of-00004.gguf",
+      "FILL_IN_deep_IQ3_M-00004-of-00004.gguf",
+    ],
+  },
+};
+
+// Used automatically when a device runs out of memory. It stays on the existing 1.5B file.
+const FALLBACK_LOW_RAM = hfFile("Sol-ance/solance-1.5b-v1.1-GGUF", "solance-1.5b-v1.1-Q4_K_M.gguf");
+
+// The file links for one mode and device, in the order they must load.
+function sourceUrls(mode, mobile) {
+  const files = mobile ? MODEL_FILES[mode].mobile : [MODEL_FILES[mode].desktop];
+  return files.map((file) => hfFile(MODEL_REPOS[mode], file));
+}
+
+const MODE_LABEL = { fast: "Fast", deep: "Deep Research" };
+const DEFAULT_MODE = "fast";
+
+// The trained system prompts. A custom system prompt in Advanced replaces these.
+const MODE_PROMPTS = {
+  fast: "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer.",
+  deep: "You are Solance Deep Research, a rigorous analytical AI assistant. Before answering, carefully verify every claim inside <think>...</think> tags. When reference documents ([Doc 1], [Doc 2], etc.) are provided, cross-check all sources, resolve contradictions, cite every claim inline as [Doc N], and explicitly refuse any detail not supported by the text.",
+};
 
 // One version for both the JavaScript and the WebAssembly files. They must match.
 const WLLAMA_VERSION = "2.3.7";
@@ -39,12 +76,12 @@ const WASM_PATHS = {
   "multi-thread/wllama.wasm": `${WLLAMA_BASE}/multi-thread/wllama.wasm`,
 };
 
-// Smaller context on phones and tablets, because the context memory adds to the model's own memory.
+// Context sizes. Phones and tablets get less, because the context uses memory on top of the model.
 const N_CTX_DESKTOP = 2048;
 const N_CTX_MOBILE = 1024;
+const N_CTX_FALLBACK = 512;
 
-// Memory-saving options passed to loadModelFromUrl. A quantised V cache usually needs flash attention.
-// If the engine rejects cache_type_v, delete that line and keep the rest.
+// Memory-saving options passed to loadModelFromUrl. Delete a line if the engine rejects it.
 const MEMORY_OPTIONS = {
   n_batch: 256,
   cache_type_k: "q8_0",
@@ -53,7 +90,18 @@ const MEMORY_OPTIONS = {
 
 // Qwen ChatML end-of-turn and end-of-text token ids.
 const STOP_TOKENS = [151645, 151643];
-const DEFAULT_PERSONA = "You are Solance, a helpful, accurate, and grounded AI assistant.";
+const THINK_OPEN = "<think>";
+const THINK_CLOSE = "</think>";
+
+// Deep Research reasons before answering, so it needs room. Set to 0 to use the slider value as is.
+const DEEP_MIN_TOKENS = 1024;
+
+// A rough token size in characters. Lower is more cautious, so prompts fit the context window more easily.
+const CHARS_PER_TOKEN = 3;
+
+// The shortest reply worth starting. A prompt that leaves less room is refused before it is sent.
+const MIN_REPLY_TOKENS = 128;
+
 const MAX_SAVED_CHATS = 50;
 
 // Markings under the temperature slider. Each one sets the real value.
@@ -85,8 +133,13 @@ const KEYS = Object.freeze({
   profile: "solance.profile",
   chats: "solance.chats",
   draft: "solance.draft",
-  modelTier: "solance.modelTier",
+  mode: "solance.mode",
+  refDocs: "solance.refDocs",
+  lowRam: "solance.lowRam", // one flag per mode: solance.lowRam.fast and solance.lowRam.deep
 });
+
+// Each mode remembers its own fallback, so Deep Research never uses the Fast fallback by mistake.
+const lowRamKey = (mode) => `${KEYS.lowRam}.${mode}`;
 
 /* ---------- Setup ---------- */
 
@@ -113,6 +166,11 @@ const el = {
   loaderText: $("loader-text"),
   loadBtn: $("load-btn"),
   progressBar: $("progress-bar"),
+  modeFast: $("mode-fast"),
+  modeDeep: $("mode-deep"),
+  ragInput: $("rag-input"),
+  ragCount: $("rag-count"),
+  ragClear: $("rag-clear"),
   stage: $("stage"),
   heroEyebrow: $("hero-eyebrow"),
   heroTitle: $("hero-title"),
@@ -308,6 +366,8 @@ function commit(patch) {
   window.dispatchEvent(new CustomEvent("solance:settings", { detail: { ...window.SOLANCE_SETTINGS } }));
 }
 
+const readMode = () => (store.get(KEYS.mode) === "deep" ? "deep" : DEFAULT_MODE);
+
 /* ---------- Profile (local only, no sign-in) ---------- */
 
 const readProfile = () => {
@@ -368,13 +428,16 @@ function syncGreeting() {
 
 const blankChat = () => ({ title: "", messages: [], date: 0 });
 
-let live = blankChat();   // the chat being written
-let viewing = null;       // a saved chat shown read-only, or null
+let live = blankChat();         // the chat being written
+let viewing = null;             // a saved chat shown read-only, or null
 let replyBusy = false;
 let draftTimer = 0;
 let modelReady = false;
 let modelLoading = false;
-let introFinish = null;   // ends the cutscene early when set
+let introFinish = null;         // ends the cutscene early when set
+let currentMode = DEFAULT_MODE; // the mode the user has selected
+let loadedMode = null;          // the mode of the engine that is loaded
+let loadedAttempt = null;       // { name, nCtx, lowRam } for the loaded engine
 
 const readChats = () => {
   const list = store.getJSON(KEYS.chats, []);
@@ -398,11 +461,12 @@ function readDraft() {
   return { title: String(draft.title || ""), messages: draft.messages, date: Number(draft.date) || 0 };
 }
 
+// Saved chats keep the raw reply, so the reasoning survives a reload.
 function readTranscript() {
   return [...el.chatLog.querySelectorAll(".msg.user, .msg.assistant")]
     .map((node) => ({
       role: node.classList.contains("user") ? "user" : "assistant",
-      text: node.textContent.trim(),
+      text: (node._raw ?? node.textContent ?? "").trim(),
     }))
     .filter((m) => m.text);
 }
@@ -627,6 +691,76 @@ function renderMessageText(node, text, isAssistant) {
   }
 }
 
+// Splits raw model output into reasoning and answer. Works while the reply is still streaming.
+function splitThink(raw) {
+  const text = String(raw ?? "").replace(/<\|im_(start|end)\|>/g, "");
+  const open = text.indexOf(THINK_OPEN);
+  if (open === -1) return { hasThink: false, thinking: false, think: "", answer: text.trim() };
+
+  const before = text.slice(0, open);
+  const start = open + THINK_OPEN.length;
+  const close = text.indexOf(THINK_CLOSE, start);
+  if (close === -1) {
+    return { hasThink: true, thinking: true, think: text.slice(start).trim(), answer: before.trim() };
+  }
+  return {
+    hasThink: true,
+    thinking: false,
+    think: text.slice(start, close).trim(),
+    answer: (before + text.slice(close + THINK_CLOSE.length)).trim(),
+  };
+}
+
+// Shows an assistant reply. Reasoning sits in a drawer that stays open while it streams and
+// closes when the answer starts. The drawer and answer are kept between updates, so the user's
+// own open or closed choice is not reset on every token.
+function renderAssistant(bubble, raw) {
+  bubble._raw = raw;
+  const parts = splitThink(raw);
+
+  let drawer = bubble.querySelector(":scope > details.think");
+  if (parts.hasThink && !drawer) {
+    drawer = document.createElement("details");
+    drawer.className = "think";
+    const summary = document.createElement("summary");
+    const body = document.createElement("div");
+    body.className = "think-body";
+    drawer.append(summary, body);
+    drawer.dataset.thinking = "true";
+    drawer.open = true;
+    bubble.prepend(drawer);
+  }
+  if (drawer) {
+    const wasThinking = drawer.dataset.thinking === "true";
+    drawer.dataset.thinking = String(parts.thinking);
+    drawer.querySelector("summary").textContent = parts.thinking ? "Thinking…" : "Reasoning";
+    drawer.querySelector(".think-body").textContent = parts.think;
+    if (wasThinking && !parts.thinking) drawer.open = false; // closes once the answer starts
+  }
+
+  let answer = bubble.querySelector(":scope > .answer");
+  if (!answer) {
+    answer = document.createElement("div");
+    answer.className = "answer";
+    bubble.append(answer);
+  }
+  renderMessageText(answer, parts.answer, true);
+}
+
+// Copy takes only the answer, not the reasoning.
+function copyableText(bubble) {
+  const raw = bubble._raw ?? bubble.textContent ?? "";
+  return bubble.classList.contains("assistant") ? splitThink(raw).answer : raw.trim();
+}
+
+// The text stored for a finished reply. Closes an unfinished reasoning block and adds any note.
+function finishRaw(raw, note) {
+  let text = String(raw ?? "").replace(/<\|im_(start|end)\|>/g, "");
+  if (splitThink(text).thinking) text += THINK_CLOSE;
+  if (note) text = text ? `${text}\n\n${note}` : note;
+  return text;
+}
+
 function copyButton(bubble) {
   const btn = document.createElement("button");
   btn.type = "button";
@@ -637,7 +771,7 @@ function copyButton(bubble) {
 
   let timer = 0;
   btn.addEventListener("click", async () => {
-    if (!(await copyText(bubble.textContent.trim()))) {
+    if (!(await copyText(copyableText(bubble)))) {
       toast("Couldn’t copy. Select the text instead.");
       return;
     }
@@ -653,7 +787,12 @@ function createMessage(role, text = "") {
   row.className = `msg-row ${role}`;
   const bubble = document.createElement("div");
   bubble.className = `msg ${role}`;
-  renderMessageText(bubble, text, role === "assistant");
+  if (role === "assistant") {
+    renderAssistant(bubble, text);
+  } else {
+    bubble._raw = text;
+    bubble.textContent = text;
+  }
   const actions = document.createElement("div");
   actions.className = "msg-actions";
   actions.append(copyButton(bubble));
@@ -685,9 +824,9 @@ function syncStage() {
 }
 
 // Keeps the view pinned to the newest text, unless the reader has scrolled up.
-function updateBubble(bubble, text) {
+function updateBubble(bubble, raw) {
   const pinned = distanceFromBottom() < 90;
-  renderMessageText(bubble, text, true);
+  renderAssistant(bubble, raw);
   if (pinned) el.chatLog.scrollTop = el.chatLog.scrollHeight;
   updateScrollButton();
 }
@@ -726,24 +865,62 @@ function nudgeLoader() {
   el.loadBtn.focus({ preventScroll: true });
 }
 
-// Every request is one ChatML turn: system, then user, then the open assistant turn.
-function buildPrompt(userText) {
-  const system = window.SOLANCE_SETTINGS.systemPrompt || DEFAULT_PERSONA;
-  return `<|im_start|>system\n${system}<|im_end|>\n<|im_start|>user\n${userText}<|im_end|>\n<|im_start|>assistant\n`;
+/* ---------- Chat page: reference documents ---------- */
+
+// The reference text in the trained format. Numbering the user wrote is kept exactly as typed.
+function referenceBlock() {
+  const docs = el.ragInput.value.trim();
+  if (!docs) return "";
+  return /\[Doc \d+\]/.test(docs) ? docs : `[Doc 1] ${docs}`;
 }
 
-async function onSubmit(event) {
-  event.preventDefault();
-  const text = el.userInput.value.trim();
-  if (!text || replyBusy) return;
+function syncRefs() {
+  const count = el.ragInput.value.trim().length;
+  el.ragCount.textContent = count ? `${count.toLocaleString()} characters` : "Off";
+}
 
-  const solQuestion = SOL_QUESTION.test(text);
-  if (!solQuestion && !modelReady) {
-    el.loaderText.textContent = "Download the model first. It only happens once.";
-    nudgeLoader();
-    return;
-  }
+function initRefs() {
+  el.ragInput.value = store.get(KEYS.refDocs) ?? "";
+  syncRefs();
+  el.ragInput.addEventListener("input", () => {
+    const value = el.ragInput.value;
+    if (value) store.set(KEYS.refDocs, value);
+    else store.remove(KEYS.refDocs);
+    syncRefs();
+  });
+  el.ragClear.addEventListener("click", () => {
+    el.ragInput.value = "";
+    store.remove(KEYS.refDocs);
+    syncRefs();
+    el.ragInput.focus();
+  });
+}
 
+/* ---------- Chat page: prompts and reply size ---------- */
+
+// Every request is one ChatML turn: the mode's trained system prompt, then the user turn, then the
+// open assistant turn. With reference documents, the user turn uses the trained layout.
+// A custom system prompt from Advanced replaces the trained one.
+function buildPrompt(userText, mode, docs) {
+  const system = window.SOLANCE_SETTINGS.systemPrompt || MODE_PROMPTS[mode];
+  const user = docs ? `Reference Documents:\n${docs}\n\nQuestion: ${userText}` : userText;
+  return `<|im_start|>system\n${system}<|im_end|>\n<|im_start|>user\n${user}<|im_end|>\n<|im_start|>assistant\n`;
+}
+
+const estimateTokens = (text) => Math.ceil(text.length / CHARS_PER_TOKEN);
+
+// The largest reply that still fits after the prompt. Below MIN_REPLY_TOKENS, the prompt is too long.
+function replyLimit(prompt, mode) {
+  const wanted = Number(window.SOLANCE_SETTINGS.maxTokens) || 512;
+  const asked = mode === "deep" ? Math.max(wanted, DEEP_MIN_TOKENS) : wanted;
+  const nCtx = loadedAttempt?.nCtx ?? N_CTX_MOBILE;
+  return Math.min(asked, nCtx - estimateTokens(prompt) - 16);
+}
+
+/* ---------- Chat page: sending ---------- */
+
+// Starts a turn: opens a new chat if a saved one is on screen, then shows the question.
+function beginTurn(text) {
   if (viewing) startNewChat({ keepInput: true });
   if (!live.title) {
     live.title = titleFrom([{ role: "user", text }]);
@@ -754,9 +931,35 @@ async function onSubmit(event) {
   addMessage("user", text);
   saveDraft();
   renderChats();
+}
 
-  if (solQuestion) return answerSol();
-  return streamReply(text);
+async function onSubmit(event) {
+  event.preventDefault();
+  const text = el.userInput.value.trim();
+  if (!text || replyBusy) return;
+
+  // Questions about Sol never reach the model, so they work before a download.
+  if (SOL_QUESTION.test(text)) {
+    beginTurn(text);
+    return answerSol();
+  }
+
+  if (!modelReady) {
+    setLoaderText(`Download the ${MODE_LABEL[currentMode]} model first. It only happens once.`);
+    nudgeLoader();
+    return;
+  }
+
+  const mode = loadedMode ?? currentMode;
+  const prompt = buildPrompt(text, mode, referenceBlock());
+  const limit = replyLimit(prompt, mode);
+  if (limit < MIN_REPLY_TOKENS) {
+    toast("These reference documents are too long for this device. Shorten them or clear them.");
+    return;
+  }
+
+  beginTurn(text);
+  return streamReply(prompt, limit);
 }
 
 // Sol questions: play the introduction, then add the answer to the chat.
@@ -772,9 +975,8 @@ async function answerSol() {
   scrollToLatest(false);
 }
 
-async function streamReply(text) {
-  const { temp, maxTokens } = window.SOLANCE_SETTINGS; // read live, for every message
-  const tempValue = Number(temp);
+async function streamReply(prompt, limit) {
+  const tempValue = Number(window.SOLANCE_SETTINGS.temp);
   const { row, bubble } = addMessage("assistant");
   row.classList.add("streaming");
   replyBusy = true;
@@ -784,8 +986,8 @@ async function streamReply(text) {
   let latest = "";
   let failure = null;
   try {
-    await wllama.createCompletion(buildPrompt(text), {
-      nPredict: Number(maxTokens) || 512,
+    await wllama.createCompletion(prompt, {
+      nPredict: limit,
       sampling: {
         temp: Number.isFinite(tempValue) ? tempValue : 0.1,
         top_p: 0.9,
@@ -793,7 +995,7 @@ async function streamReply(text) {
       },
       stopTokens: STOP_TOKENS,
       onNewToken: (_token, _piece, currentText) => {
-        latest = currentText.replace(/<\|im_(start|end)\|>/g, "");
+        latest = currentText;
         updateBubble(bubble, latest);
       },
     });
@@ -802,10 +1004,13 @@ async function streamReply(text) {
     failure = err;
   } finally {
     row.classList.remove("streaming");
-    const fallback = failure
+    const parts = splitThink(latest);
+    const note = failure
       ? `Solance couldn’t finish that reply. ${failure.message ?? ""}`.trim()
+      : parts.answer ? ""
+      : parts.hasThink ? "The reasoning ran out before an answer was written. Try a higher Max tokens setting in Advanced."
       : "No reply was produced. Try rephrasing.";
-    renderMessageText(bubble, latest.trim() || fallback, true);
+    renderAssistant(bubble, finishRaw(latest, note));
     replyBusy = false;
     syncComposer();
     saveDraft();
@@ -887,14 +1092,14 @@ class EngineError extends Error {
 }
 
 const ENGINE_HINTS = {
-  check: "Check the model link and WLLAMA_VERSION in ui.js.",
+  check: "Check the model file names and WLLAMA_VERSION in ui.js.",
   import: "The engine script didn’t load. Check your connection, then reload the page.",
   create: "The engine couldn’t start on this device. Reload the page and try again.",
   load: "The model didn’t finish loading. Check your connection, then try again.",
 };
 
 const MEMORY_HINT =
-  "This device couldn’t hold the model, even the smaller one. Close other tabs and try again, or use a device with more memory.";
+  "This device couldn’t hold the model. Close other tabs and try again, or use a device with more memory.";
 
 // Messages that point to running out of memory or a buffer that is too large.
 const MEMORY_ERROR = /length out of range|out of memory|cannot allocate|allocation failed|memory/i;
@@ -920,6 +1125,10 @@ function setLoaderText(message) {
   el.loaderText.textContent = message;
 }
 
+const idleText = (mode) => mode === "deep"
+  ? "Deep Research mode. It reasons first, then answers. Download its model once, then chat on this device."
+  : "Fast mode. Download the model once, then chat on this device.";
+
 function environmentReport() {
   return {
     secureContext: window.isSecureContext,
@@ -933,21 +1142,24 @@ function environmentReport() {
 }
 
 // Returns a description of the problem, or null when the link looks right.
-function checkModelUrl(url) {
+function checkModelUrl(url, label) {
+  if (url.includes("FILL_IN")) {
+    return `${label} isn’t set yet. Add its file name to MODEL_FILES in ui.js.`;
+  }
+  if (!url.startsWith("https://")) return `${label} isn’t a valid web address.`;
   let parsed;
   try {
     parsed = new URL(url);
   } catch {
-    return "The model link isn’t a valid web address.";
+    return `${label} isn’t a valid web address.`;
   }
-  if (parsed.protocol !== "https:") return "The model link must start with https://.";
   if (parsed.pathname.includes("/blob/")) {
-    return "The model link uses /blob/, which is the Hugging Face web page. Change it to /resolve/ so it points at the file.";
+    return `${label} uses /blob/, which is the Hugging Face web page. It should use /resolve/ so it points at the file.`;
   }
   if (!parsed.pathname.includes("/resolve/")) {
-    return "The model link should contain /resolve/main/ for a Hugging Face file.";
+    return `${label} should contain /resolve/main/ for a Hugging Face file.`;
   }
-  if (!/\.gguf$/i.test(parsed.pathname)) return "The model link must end in a .gguf file name.";
+  if (!/\.gguf$/i.test(parsed.pathname)) return `${label} must end in a .gguf file name.`;
   return null;
 }
 
@@ -969,22 +1181,24 @@ async function probeEngineFile() {
   console.info("[Solance] engine file found:", url);
 }
 
-// Checks that the model link answers. Only a clear "not found" or "forbidden" stops the load here.
-async function probeModel(url) {
-  let res;
-  try {
-    res = await fetch(url, { method: "HEAD" });
-  } catch (err) {
-    console.warn("[Solance] Couldn’t pre-check the model link. Loading will still be tried.", err);
-    return;
-  }
-  if ([401, 403, 404].includes(res.status)) {
-    throw new EngineError(
-      "check",
-      `The model link returned ${res.status}. Check the file name on Hugging Face, and make sure the repository is public.`,
-    );
-  }
-  console.info("[Solance] model link responded:", res.status);
+// Checks every file in the list. Only a clear "not found" or "forbidden" stops the load here.
+async function probeModels(urls) {
+  await Promise.all(urls.map(async (url) => {
+    let res;
+    try {
+      res = await fetch(url, { method: "HEAD" });
+    } catch (err) {
+      console.warn("[Solance] Couldn’t pre-check a model file. Loading will still be tried.", err);
+      return;
+    }
+    if ([401, 403, 404].includes(res.status)) {
+      throw new EngineError(
+        "check",
+        `A model file returned ${res.status}. Check its name in the Hugging Face repository, and make sure the repository is public.`,
+      );
+    }
+    console.info("[Solance] model file responded:", res.status, url);
+  }));
 }
 
 // Loads the module and returns the Wllama class.
@@ -1003,11 +1217,11 @@ async function safeExit(engine, reason) {
   try {
     await engine.exit();
   } catch (err) {
-    console.warn(`[Solance] exit() after ${reason} failed. Ignored, so the load error is shown instead.`, err);
+    console.warn(`[Solance] exit() after ${reason} failed. Ignored, so the real error is shown instead.`, err);
   }
 }
 
-// Removes any cached copy of a model file, so a failed attempt doesn't leave hundreds of megabytes behind.
+// Removes any cached copy of one model file, so a failed attempt doesn't leave hundreds of megabytes behind.
 async function clearPartialModel(url) {
   const fileName = decodeURIComponent(new URL(url).pathname.split("/").pop() || "");
   if (!fileName) return;
@@ -1039,43 +1253,44 @@ async function clearPartialModel(url) {
   }
 }
 
-// Which model a device should start with. A device that needed the smaller model keeps using it.
-function chooseTier() {
-  const remembered = store.get(KEYS.modelTier);
-  if (remembered === "full" || remembered === "light") return remembered;
-  return isMobileOrTablet ? "light" : "full";
+async function clearPartialModels(urls) {
+  for (const url of urls) await clearPartialModel(url);
 }
 
-// The attempts for one load. At most one retry, and only on a memory failure.
-function planAttempts(tier) {
-  const nCtx = isMobileOrTablet ? N_CTX_MOBILE : N_CTX_DESKTOP;
+// The attempts for one load, in order. A device that needed the fallback for this mode before
+// goes straight to it.
+function planAttempts(mode) {
+  const urls = sourceUrls(mode, isMobileOrTablet);
   const primary = {
-    tier,
-    url: modelUrlFor(tier),
-    nCtx,
-    label: tier === "light" ? "lighter model" : "full model",
+    name: `${MODE_LABEL[mode]} model`,
+    urls,
+    source: isMobileOrTablet ? urls : urls[0],
+    nCtx: isMobileOrTablet ? N_CTX_MOBILE : N_CTX_DESKTOP,
+    lowRam: false,
   };
-  if (tier === "full") {
-    return [primary, { tier: "light", url: MODEL_LIGHT_URL, nCtx, label: "lighter model" }];
-  }
-  // Already on the lighter model: retry with a smaller context. The context only shrinks the
-  // working memory, so this helps less than switching models does.
-  return [primary, { tier: "light", url: MODEL_LIGHT_URL, nCtx: 512, label: "lighter model" }];
+  const fallback = {
+    name: "smaller low-memory model",
+    urls: [FALLBACK_LOW_RAM],
+    source: FALLBACK_LOW_RAM,
+    nCtx: N_CTX_FALLBACK,
+    lowRam: true,
+  };
+  return store.get(lowRamKey(mode)) === "1" ? [fallback] : [primary, fallback];
 }
 
 // Creates a new engine and loads one model into it. A failed engine is dropped, never reused.
 async function createAndLoad(Wllama, attempt) {
-  console.info(`[Solance] loading the ${attempt.label} with n_ctx ${attempt.nCtx}`, attempt.url);
+  console.info(`[Solance] loading the ${attempt.name} with n_ctx ${attempt.nCtx}`, attempt.urls);
   const engine = await engineStep("create", async () => new Wllama(WASM_PATHS));
   try {
-    setLoaderText(`Downloading the ${attempt.label}…`);
-    await engineStep("load", () => engine.loadModelFromUrl(attempt.url, {
+    setLoaderText(`Downloading the ${attempt.name}…`);
+    await engineStep("load", () => engine.loadModelFromUrl(attempt.source, {
       n_ctx: attempt.nCtx,
       ...MEMORY_OPTIONS,
       progressCallback: ({ loaded, total }) => {
         const pct = total ? Math.min(100, (loaded / total) * 100) : 0;
         el.progressBar.style.width = `${pct.toFixed(1)}%`;
-        setLoaderText(`Downloading the ${attempt.label}… ${Math.round(pct)}%`);
+        setLoaderText(`Downloading the ${attempt.name}… ${Math.round(pct)}%`);
       },
     }));
     return engine;
@@ -1085,69 +1300,78 @@ async function createAndLoad(Wllama, attempt) {
   }
 }
 
-// Tries the planned attempts in order. On a memory failure it clears the partial download and
-// moves to the next attempt. Other errors are thrown at once.
-async function loadWithFallback(Wllama, tier) {
-  const attempts = planAttempts(tier);
+// Tries the attempts in order. A memory failure clears that model's partial files and moves on.
+// Other errors are thrown at once.
+async function loadWithFallback(Wllama, attempts, mode) {
   for (let i = 0; i < attempts.length; i += 1) {
     const attempt = attempts[i];
     try {
       const engine = await createAndLoad(Wllama, attempt);
-      // Remember the lighter model only after it has actually worked.
-      if (i > 0) store.set(KEYS.modelTier, attempt.tier);
+      loadedAttempt = { name: attempt.name, nCtx: attempt.nCtx, lowRam: attempt.lowRam };
+      if (attempt.lowRam) store.set(lowRamKey(mode), "1");
       return engine;
     } catch (err) {
       if (!isMemoryFailure(err)) throw err;
-      await clearPartialModel(attempt.url);
+      await clearPartialModels(attempt.urls);
       el.progressBar.style.width = "0%";
-      if (i === attempts.length - 1) throw err;
       const next = attempts[i + 1];
-      console.warn(`[Solance] The ${attempt.label} ran out of memory. Trying the ${next.label} at n_ctx ${next.nCtx}.`, err);
-      setLoaderText("This device can’t hold that model. Trying a smaller setting…");
+      if (!next) throw err;
+      console.warn(`[Solance] The ${attempt.name} ran out of memory. Trying the ${next.name} at n_ctx ${next.nCtx}.`, err);
+      setLoaderText("This device can’t hold that model. Trying the smaller one…");
     }
   }
-  throw new EngineError("load", "No model attempt was made.");
+  throw new EngineError("load", "No model could be loaded.");
 }
 
 async function loadModel() {
   if (modelLoading || modelReady) return;
 
+  const mode = currentMode;
   modelLoading = true;
   el.loadBtn.disabled = true;
   el.loadBtn.textContent = "Downloading…";
   el.loaderBanner.classList.add("is-loading");
-  setLoaderText("Checking the engine and the model link…");
+  setLoaderText(`Checking the ${MODE_LABEL[mode]} model…`);
 
   try {
-    const tier = chooseTier();
-    console.info("[Solance] environment", { ...environmentReport(), tier });
+    const attempts = planAttempts(mode);
+    console.info("[Solance] environment", {
+      ...environmentReport(),
+      mode,
+      lowRamDevice: store.get(lowRamKey(mode)) === "1",
+    });
 
-    for (const url of [MODEL_FULL_URL, MODEL_LIGHT_URL]) {
-      const problem = checkModelUrl(url);
-      if (problem) throw new EngineError("check", problem);
+    for (const attempt of attempts) {
+      attempt.urls.forEach((url, i) => {
+        const label = attempt.urls.length > 1 ? `${attempt.name}, part ${i + 1}` : `${attempt.name} file`;
+        const problem = checkModelUrl(url, label);
+        if (problem) throw new EngineError("check", problem);
+      });
     }
 
     await probeEngineFile();
-    await probeModel(modelUrlFor(tier));
+    await probeModels(attempts[0].urls);
 
     const Wllama = await importEngine();
 
     // Before loading, drop any engine left over from an earlier load.
-    if (wllama) {
-      await safeExit(wllama, "reloading");
-    }
+    if (wllama) await safeExit(wllama, "reloading");
     wllama = null;
+    loadedMode = null;
+    modelReady = false;
 
-    const engine = await loadWithFallback(Wllama, tier);
+    const engine = await loadWithFallback(Wllama, attempts, mode);
 
     // Stored only after a successful load, so a failed engine is never reused.
     wllama = engine;
+    loadedMode = mode;
     modelReady = true;
     el.progressBar.style.width = "100%";
     el.statusDot.classList.add("ready");
     el.loaderBanner.classList.add("is-ready");
-    setLoaderText("Ready. Replies are generated on this device.");
-    console.info("[Solance] model loaded");
+    const smaller = loadedAttempt?.lowRam ? " This device is using the smaller model." : "";
+    setLoaderText(`Ready in ${MODE_LABEL[mode]} mode. Replies are generated on this device.${smaller}`);
+    console.info("[Solance] model loaded", loadedAttempt);
     toast("Model ready on this device");
   } catch (err) {
     const failure = err instanceof EngineError
@@ -1168,15 +1392,67 @@ async function loadModel() {
   }
 }
 
+/* ---------- Chat page: Fast and Deep Research modes ---------- */
+
+function renderMode() {
+  if (!el.modeFast || !el.modeDeep) return;
+  el.modeFast.setAttribute("aria-pressed", String(currentMode === "fast"));
+  el.modeDeep.setAttribute("aria-pressed", String(currentMode === "deep"));
+}
+
+// Changing mode closes the loaded engine and resets its state. If a model was loaded, the new
+// mode's model loads straight away. Otherwise the banner just describes the choice.
+async function switchMode(next) {
+  if (next === currentMode) return;
+  if (replyBusy) {
+    toast("Wait for the reply to finish");
+    renderMode();
+    return;
+  }
+  if (modelLoading) {
+    toast("Wait for the model to finish loading");
+    renderMode();
+    return;
+  }
+
+  const wasReady = modelReady;
+  currentMode = next;
+  store.set(KEYS.mode, next);
+  renderMode();
+
+  if (wllama) await safeExit(wllama, "switching modes");
+  wllama = null;
+  loadedMode = null;
+  loadedAttempt = null;
+  modelReady = false;
+  el.statusDot.classList.remove("ready");
+  el.loaderBanner.classList.remove("is-ready");
+  el.progressBar.style.width = "0%";
+  el.loadBtn.disabled = false;
+  el.loadBtn.textContent = "Download model";
+  syncComposer();
+
+  if (wasReady) {
+    toast(`Loading the ${MODE_LABEL[next]} model…`);
+    await loadModel();
+  } else {
+    setLoaderText(idleText(next));
+  }
+}
+
 /* ---------- Chat page: setup ---------- */
 
 function initChat() {
+  currentMode = readMode();
   live = readDraft();
   showTitle(live.title);
   renderProfile();
   syncGreeting();
+  renderMode();
+  setLoaderText(idleText(currentMode));
   renderTranscript(live.messages);
   renderChats();
+  initRefs();
   buildTone();
   renderTone();
   syncComposer();
@@ -1239,6 +1515,12 @@ function initChat() {
       submit();
     });
   });
+
+  // Mode
+  if (el.modeFast && el.modeDeep) {
+    el.modeFast.addEventListener("click", () => switchMode("fast"));
+    el.modeDeep.addEventListener("click", () => switchMode("deep"));
+  }
 
   // Temperature
   el.toneToggle.addEventListener("click", () => {
@@ -1322,8 +1604,10 @@ function initSettings() {
   }));
   el.profileDelete.textContent = "Delete all local data";
   el.profileDelete.addEventListener("click", () => armButton(el.profileDelete, () => {
-    [KEYS.profile, KEYS.chats, KEYS.draft, KEYS.systemPrompt, KEYS.modelTier]
-      .forEach((key) => store.remove(key));
+    [
+      KEYS.profile, KEYS.chats, KEYS.draft, KEYS.systemPrompt, KEYS.mode, KEYS.refDocs,
+      KEYS.lowRam, lowRamKey("fast"), lowRamKey("deep"),
+    ].forEach((key) => store.remove(key));
     toast("Local data deleted");
     setTimeout(() => location.replace("index.html"), 600);
   }));
