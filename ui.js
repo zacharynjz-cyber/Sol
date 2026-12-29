@@ -20,6 +20,11 @@ const isMobileOrTablet =
 // Builds a Hugging Face file link. The /resolve/main/ form points at the file itself.
 const hfFile = (repo, fileName) => ["https:/", "huggingface.co", repo, "resolve", "main", fileName].join("/");
 
+const MODEL_REPOS = {
+  fast: "Sol-ance/solance-3b-v2-fast-GGUF",
+  deep: "Sol-ance/solance-3b-v2-deep-GGUF",
+};
+
 const MODEL_FILES = {
   fast: {
     desktop: "solance-3b-v2-fast-Q4_K_M.gguf",
@@ -40,7 +45,6 @@ const MODEL_FILES = {
     ],
   },
 };
-
 
 // Used automatically when a device runs out of memory.
 const FALLBACK_LOW_RAM = hfFile("Sol-ance/solance-1.5b-v1.1-GGUF", "solance-1.5b-v1.1-Q4_K_M.gguf");
