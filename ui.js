@@ -20,33 +20,27 @@ const isMobileOrTablet =
 // Builds a Hugging Face file link. The /resolve/main/ form points at the file itself.
 const hfFile = (repo, fileName) => ["https:/", "huggingface.co", repo, "resolve", "main", fileName].join("/");
 
-const MODEL_REPOS = {
-  fast: "Sol-ance/solance-3b-v2-fast-GGUF",
-  deep: "Sol-ance/solance-3b-v2-deep-GGUF",
-};
-
-// Paste your working MODEL_FILES block here. The placeholders below stop loading on purpose.
-// Desktop uses one file per mode. Phones and tablets use four shards per mode, in order.
 const MODEL_FILES = {
   fast: {
-    desktop: "FILL_IN_fast_Q4_K_M.gguf",
+    desktop: "solance-3b-v2-fast-Q4_K_M.gguf",
     mobile: [
-      "FILL_IN_fast_IQ3_M-00001-of-00004.gguf",
-      "FILL_IN_fast_IQ3_M-00002-of-00004.gguf",
-      "FILL_IN_fast_IQ3_M-00003-of-00004.gguf",
-      "FILL_IN_fast_IQ3_M-00004-of-00004.gguf",
+      "solance-3b-v2-fast-IQ3_M-00001-of-00004.gguf",
+      "solance-3b-v2-fast-IQ3_M-00002-of-00004.gguf",
+      "solance-3b-v2-fast-IQ3_M-00003-of-00004.gguf",
+      "solance-3b-v2-fast-IQ3_M-00004-of-00004.gguf",
     ],
   },
   deep: {
-    desktop: "FILL_IN_deep_Q4_K_M.gguf",
+    desktop: "solance-3b-v2-deep-Q4_K_M.gguf",
     mobile: [
-      "FILL_IN_deep_IQ3_M-00001-of-00004.gguf",
-      "FILL_IN_deep_IQ3_M-00002-of-00004.gguf",
-      "FILL_IN_deep_IQ3_M-00003-of-00004.gguf",
-      "FILL_IN_deep_IQ3_M-00004-of-00004.gguf",
+      "solance-3b-v2-deep-IQ3_M-00001-of-00004.gguf",
+      "solance-3b-v2-deep-IQ3_M-00002-of-00004.gguf",
+      "solance-3b-v2-deep-IQ3_M-00003-of-00004.gguf",
+      "solance-3b-v2-deep-IQ3_M-00004-of-00004.gguf",
     ],
   },
 };
+
 
 // Used automatically when a device runs out of memory.
 const FALLBACK_LOW_RAM = hfFile("Sol-ance/solance-1.5b-v1.1-GGUF", "solance-1.5b-v1.1-Q4_K_M.gguf");
