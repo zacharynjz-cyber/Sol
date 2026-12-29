@@ -827,3 +827,85 @@ body.auth {
     scroll-behavior: auto !important;
   }
 }
+/* ---------- Reference documents ---------- */
+
+.refs {
+  width: 100%;
+  max-width: 50rem;
+  margin: 0 auto 0.6rem;
+  border: 1px solid var(--line-2);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+.refs-summary {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.5rem 0.9rem;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+
+.refs-summary::-webkit-details-marker { display: none; }
+.refs-summary:hover { color: var(--text); }
+.refs-summary .ico { width: 0.95rem; height: 0.95rem; }
+
+.refs-count {
+  margin-left: auto;
+  color: var(--faint);
+  font-size: 0.76rem;
+  font-weight: 500;
+}
+
+.refs-summary::after {
+  content: "";
+  flex: none;
+  width: 0.42rem;
+  height: 0.42rem;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg) translateY(-2px);
+  transition: transform 0.25s var(--ease);
+}
+
+.refs[open] > .refs-summary { color: var(--text); border-bottom: 1px solid var(--line); }
+.refs[open] > .refs-summary::after { transform: rotate(-135deg) translateY(-2px); }
+
+.refs-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.7rem 0.9rem 0.8rem;
+}
+
+#rag-input {
+  width: 100%;
+  min-height: 6rem;
+  max-height: 30vh;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+  background: var(--field);
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+#rag-input:focus {
+  border-color: var(--muted);
+  box-shadow: 0 0 0 3px var(--track);
+}
+
+.refs-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.refs-foot .hint { flex: 1; }
