@@ -9,20 +9,20 @@
   <meta name="description" content="Solance: a private AI assistant that runs in your browser." />
   <title>Solance</title>
   <link rel="icon" href="logo.png" type="image/png" />
-  <link rel="stylesheet" href="style.css?v=8" />
+  <link rel="stylesheet" href="style.css?v=9" />
 
-  <!-- Before first paint: send signed-out visitors to sign in, then apply theme and sidebar. -->
-  <<script>
-  (function () {
-    var root = document.documentElement;
-    try {
-      root.dataset.theme = localStorage.getItem('solance.theme') === 'light' ? 'light' : 'dark';
-      var saved = localStorage.getItem('solance.sidebar');
-      var mobile = window.matchMedia('(max-width: 820px)').matches;
-      root.dataset.sidebar = !mobile && saved !== 'closed' ? 'open' : 'closed';
-    } catch (e) {}
-  })();
-</script>
+  <!-- Before first paint: apply the saved theme and sidebar state, so nothing flashes. -->
+  <script>
+    (function () {
+      var root = document.documentElement;
+      try {
+        root.dataset.theme = localStorage.getItem('solance.theme') === 'light' ? 'light' : 'dark';
+        var saved = localStorage.getItem('solance.sidebar');
+        var mobile = window.matchMedia('(max-width: 820px)').matches;
+        root.dataset.sidebar = !mobile && saved !== 'closed' ? 'open' : 'closed';
+      } catch (e) {}
+    })();
+  </script>
 </head>
 <body data-page="chat">
   <div class="app">
@@ -61,7 +61,7 @@
         <span id="profile-avatar" class="avatar" aria-hidden="true"></span>
         <span class="profile-meta">
           <span id="profile-label">Account</span>
-          <span id="profile-sub">Account and settings</span>
+          <span id="profile-sub">Name, photo and settings</span>
         </span>
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
       </a>
@@ -80,7 +80,7 @@
 
       <section id="loader-banner" class="loader" aria-label="Model status">
         <span id="status-dot" class="status-dot" aria-hidden="true"></span>
-        <p id="loader-text" class="loader-text" aria-live="polite">Download the model once. Then chat on this device.</p>
+        <p id="loader-text" class="loader-text" aria-live="polite">Fast mode. Download the model once, then chat on this device.</p>
         <button id="load-btn" class="load-btn" type="button">Download model</button>
         <div class="progress" aria-hidden="true"><div id="progress-bar" class="progress-fill"></div></div>
       </section>
@@ -107,6 +107,24 @@
       </div>
 
       <div class="composer-wrap">
+
+        <!-- Reference documents, collapsed by default. Sent with each question in the trained [Doc N] format. -->
+        <details id="rag-panel" class="refs">
+          <summary id="rag-toggle" class="refs-summary">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /></svg>
+            <span>Reference documents</span>
+            <span id="rag-count" class="refs-count">Off</span>
+          </summary>
+          <div class="refs-body">
+            <textarea id="rag-input" rows="5" spellcheck="false" aria-label="Reference documents"
+              placeholder="Paste notes or documents. Solance answers from them and cites them as [Doc 1], [Doc 2]. If you number them yourself, your numbers are kept."></textarea>
+            <div class="refs-foot">
+              <p class="hint">When documents are added, Solance answers from them and says so if the answer isn’t there.</p>
+              <button id="rag-clear" class="text-btn" type="button">Clear</button>
+            </div>
+          </div>
+        </details>
+
         <form id="chat-form" class="composer">
           <div id="composer-box" class="composer-box">
             <span id="composer-label" class="composer-label">Type here</span>
@@ -117,6 +135,11 @@
             <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></svg>
           </button>
         </form>
+
+        <div class="mode" role="group" aria-label="Answer mode">
+          <button id="mode-fast" class="mode-btn" type="button" aria-pressed="true">Fast</button>
+          <button id="mode-deep" class="mode-btn" type="button" aria-pressed="false">Deep Research</button>
+        </div>
 
         <div class="tone">
           <button id="tone-toggle" class="tone-toggle" type="button" aria-expanded="false" aria-controls="tone-panel">
@@ -165,13 +188,7 @@
     <button id="cs-skip" class="cs-skip" type="button">Skip</button>
   </div>
 
-  <!-- Kept so app.js still finds these IDs. Reference sources are no longer added to prompts. -->
-  <div hidden>
-    <button id="rag-toggle" type="button">Sources</button>
-    <div id="rag-panel"><textarea id="rag-input"></textarea></div>
-  </div>
-
-  <script type="module" src="ui.js?v=7"></script>
+  <script type="module" src="ui.js?v=11"></script>
   <script type="module" src="app.js"></script>
 </body>
 </html>
