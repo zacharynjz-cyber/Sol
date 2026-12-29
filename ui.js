@@ -1,15 +1,16 @@
-/* ui.js — Solance
-   One script for every page. body[data-page] picks what runs:
-   "chat" (index.html), "settings" and "advanced".
-   Two answer modes, Fast and Deep Research, each with its own model.
-   Optional reference documents go to the model in the trained [Doc N] format.
-   No sign-in is required. Chats and settings are kept in this browser.
-   No build step and no dependencies. */
+/* ui.js — Sol
+   One script for every page. body[data-page] picks what runs: "chat", "settings" or "advanced".
+   Two models, Fast and Deep Research, chosen from the Model menu under the message box.
+   Reference documents go to the model in the trained [Doc N] format.
+   No sign-in. Chats and settings stay in this browser. No build step, no dependencies. */
 
-/* ---------- Configuration ---------- */
+/* ---------- Models ---------- */
 
-// The on-device engine. It is set only after a model has loaded successfully.
+// The engine. It is set only after a model loads, and it is never reused after a failed load.
 let wllama = null;
+
+// True while the engine is still finishing a reply, including one the user has stopped.
+let engineBusy = false;
 
 // Phones and tablets load the sharded files, which avoid Safari's single-buffer limit.
 const isMobileOrTablet =
@@ -19,41 +20,35 @@ const isMobileOrTablet =
 // Builds a Hugging Face file link. The /resolve/main/ form points at the file itself.
 const hfFile = (repo, fileName) => ["https:/", "huggingface.co", repo, "resolve", "main", fileName].join("/");
 
-// Each mode's repository on Hugging Face.
 const MODEL_REPOS = {
   fast: "Sol-ance/solance-3b-v2-fast-GGUF",
   deep: "Sol-ance/solance-3b-v2-deep-GGUF",
 };
 
-// File names inside each repository, copied from its Files tab.
-// Desktop uses one file. Phones and tablets use four shards, listed in order.
-// Any name still starting with FILL_IN stops loading and tells you which one.
-// File names inside each repository, copied from its Files tab.
-// Desktop uses one file. Phones and tablets use four shards, listed in order.
-// Any name still starting with FILL_IN stops loading and tells you which one.
+// Paste your working MODEL_FILES block here. The placeholders below stop loading on purpose.
+// Desktop uses one file per mode. Phones and tablets use four shards per mode, in order.
 const MODEL_FILES = {
   fast: {
-    desktop: "solance-3b-v2-fast-Q4_K_M.gguf",
+    desktop: "FILL_IN_fast_Q4_K_M.gguf",
     mobile: [
-      "solance-3b-v2-fast-IQ3_M-00001-of-00004.gguf",
-      "solance-3b-v2-fast-IQ3_M-00002-of-00004.gguf",
-      "solance-3b-v2-fast-IQ3_M-00003-of-00004.gguf",
-      "solance-3b-v2-fast-IQ3_M-00004-of-00004.gguf",
+      "FILL_IN_fast_IQ3_M-00001-of-00004.gguf",
+      "FILL_IN_fast_IQ3_M-00002-of-00004.gguf",
+      "FILL_IN_fast_IQ3_M-00003-of-00004.gguf",
+      "FILL_IN_fast_IQ3_M-00004-of-00004.gguf",
     ],
   },
   deep: {
-    desktop: "solance-3b-v2-deep-Q4_K_M.gguf",
+    desktop: "FILL_IN_deep_Q4_K_M.gguf",
     mobile: [
-      "solance-3b-v2-deep-IQ3_M-00001-of-00004.gguf",
-      "solance-3b-v2-deep-IQ3_M-00002-of-00004.gguf",
-      "solance-3b-v2-deep-IQ3_M-00003-of-00004.gguf",
-      "solance-3b-v2-deep-IQ3_M-00004-of-00004.gguf",
+      "FILL_IN_deep_IQ3_M-00001-of-00004.gguf",
+      "FILL_IN_deep_IQ3_M-00002-of-00004.gguf",
+      "FILL_IN_deep_IQ3_M-00003-of-00004.gguf",
+      "FILL_IN_deep_IQ3_M-00004-of-00004.gguf",
     ],
   },
 };
 
-
-// Used automatically when a device runs out of memory. It stays on the existing 1.5B file.
+// Used automatically when a device runs out of memory.
 const FALLBACK_LOW_RAM = hfFile("Sol-ance/solance-1.5b-v1.1-GGUF", "solance-1.5b-v1.1-Q4_K_M.gguf");
 
 // The file links for one mode and device, in the order they must load.
@@ -62,10 +57,24 @@ function sourceUrls(mode, mobile) {
   return files.map((file) => hfFile(MODEL_REPOS[mode], file));
 }
 
-const MODE_LABEL = { fast: "Fast", deep: "Deep Research" };
+const MODE_OPTIONS = [
+  { value: "fast", label: "Fast", desc: "Quickest answers for everyday questions." },
+  { value: "deep", label: "Deep Research", desc: "Reasons step by step before it answers. Slower, more careful." },
+];
 const DEFAULT_MODE = "fast";
+const modeLabel = (mode) => MODE_OPTIONS.find((m) => m.value === mode)?.label ?? "Fast";
 
-// The trained system prompts. A custom system prompt in Advanced replaces these.
+// Temperature menu. Each option sets the real value.
+const TEMP_OPTIONS = [
+  { value: 0.1, label: "Low", desc: "Steady and precise. Best for facts and code." },
+  { value: 0.3, label: "Medium", desc: "A little more variety in wording." },
+  { value: 0.5, label: "Normal", desc: "Balanced for most questions." },
+  { value: 0.7, label: "High", desc: "More varied and inventive." },
+  { value: 0.9, label: "Maximum", desc: "Most varied. Can drift off topic." },
+];
+const DEFAULT_TEMP = 0.1;
+
+// Trained system prompts. They keep the name "Solance" because the models were trained with that wording.
 const MODE_PROMPTS = {
   fast: "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer.",
   deep: "You are Solance Deep Research, a rigorous analytical AI assistant. Before answering, carefully verify every claim inside <think>...</think> tags. When reference documents ([Doc 1], [Doc 2], etc.) are provided, cross-check all sources, resolve contradictions, cite every claim inline as [Doc N], and explicitly refuse any detail not supported by the text.",
@@ -92,30 +101,43 @@ const MEMORY_OPTIONS = {
   cache_type_v: "q8_0",
 };
 
-// Qwen ChatML end-of-turn and end-of-text token ids.
+// Several CPU threads need cross-origin isolation (coi-serviceworker). Without it, one thread.
+const engineThreads = () =>
+  window.crossOriginIsolated === true ? Math.min(4, navigator.hardwareConcurrency || 4) : 1;
+
+// Matches a load error that is caused by threads or SharedArrayBuffer.
+const THREAD_ERROR = /thread|sharedarray/i;
+
+/* ---------- Generation ---------- */
+
+// Qwen ChatML end-of-turn and end-of-text token ids. The text markers stop the stream as well.
 const STOP_TOKENS = [151645, 151643];
+const STOP_MARKERS = ["<|im_end|>", "<|im_start|>", "<|endoftext|>"];
 const THINK_OPEN = "<think>";
 const THINK_CLOSE = "</think>";
 
-// Deep Research reasons before answering, so it needs room. Set to 0 to use the slider value as is.
+// The lowest reply length in Advanced, and the floor used only by Deep Research.
+const MIN_TOKENS = 64;
 const DEEP_MIN_TOKENS = 1024;
 
-// A rough token size in characters. Lower is more cautious, so prompts fit the context window more easily.
+// Rough characters per token. Lower is more cautious about fitting the context window.
 const CHARS_PER_TOKEN = 3;
 
 // The shortest reply worth starting. A prompt that leaves less room is refused before it is sent.
-const MIN_REPLY_TOKENS = 128;
+const MIN_REPLY_TOKENS = 64;
+
+// Reply watchdogs, in milliseconds. Each one stops the reply and explains why.
+const FIRST_TOKEN_TIMEOUT_MS = 120_000;
+const STALL_TIMEOUT_MS = 60_000;
+const MAX_REPLY_MS = 240_000;
+
+// Download watchdog. After this long without progress, the banner warns instead of looking frozen.
+const DOWNLOAD_STALL_MS = 60_000;
+
+const OFFLINE_MESSAGE =
+  "You’re offline. Sol needs the internet once to download its model. After that, Sol runs on this device.";
 
 const MAX_SAVED_CHATS = 50;
-
-// Markings under the temperature slider. Each one sets the real value.
-const TONES = [
-  { v: 0.1, label: "Precise" },
-  { v: 0.3, label: "Focused" },
-  { v: 0.5, label: "Balanced" },
-  { v: 0.7, label: "Creative" },
-  { v: 0.9, label: "Wild" },
-];
 
 // Questions about Sol play the introduction, then answer with SOL_ANSWER. The model is not called.
 const SOL_QUESTION = /\b(who|what)('s|’s|\s+is|\s+are|\s+was)?\s+(sol|solance)\b|\b(about|introduce|explain)\s+(sol|solance)\b/i;
@@ -128,6 +150,7 @@ const INTRO_TIMELINE = [
   [2000, "2"], [4000, "3"], [6000, "4"], [9000, "5"], [12000, "6"], [13000, "7"], [15000, "end"],
 ];
 
+// Storage keys keep the "solance." prefix, so chats saved by earlier versions still load.
 const KEYS = Object.freeze({
   theme: "solance.theme",
   sidebar: "solance.sidebar",
@@ -139,11 +162,10 @@ const KEYS = Object.freeze({
   draft: "solance.draft",
   mode: "solance.mode",
   refDocs: "solance.refDocs",
-  lowRam: "solance.lowRam", // one flag per mode: solance.lowRam.fast and solance.lowRam.deep
 });
 
-// Each mode remembers its own fallback, so Deep Research never uses the Fast fallback by mistake.
-const lowRamKey = (mode) => `${KEYS.lowRam}.${mode}`;
+// Each mode remembers its own low-memory fallback, so one mode never affects the other.
+const lowRamKey = (mode) => `solance.lowRam.${mode}`;
 
 /* ---------- Setup ---------- */
 
@@ -170,8 +192,12 @@ const el = {
   loaderText: $("loader-text"),
   loadBtn: $("load-btn"),
   progressBar: $("progress-bar"),
-  modeFast: $("mode-fast"),
-  modeDeep: $("mode-deep"),
+  modeBtn: $("mode-btn"),
+  modeName: $("mode-name"),
+  modeMenu: $("mode-menu"),
+  tempBtn: $("temp-btn"),
+  tempName: $("temp-name"),
+  tempMenu: $("temp-menu"),
   ragInput: $("rag-input"),
   ragCount: $("rag-count"),
   ragClear: $("rag-clear"),
@@ -185,12 +211,7 @@ const el = {
   composerLabel: $("composer-label"),
   userInput: $("user-input"),
   sendBtn: $("send-btn"),
-  toneToggle: $("tone-toggle"),
-  toneName: $("tone-name"),
-  toneValue: $("tone-value"),
-  tonePanel: $("tone-panel"),
-  tempSlider: $("temp-slider"),
-  toneMarks: $("tone-marks"),
+  stopBtn: $("stop-btn"),
   cutscene: $("cutscene"),
   csSkip: $("cs-skip"),
   csContinue: $("cs-continue"),
@@ -242,8 +263,12 @@ const store = {
 // Static markup only. User content never goes into these strings.
 const ICON = {
   user: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="9" r="3.6"/><path d="M4.9 20c1.4-3.6 4-5.4 7.1-5.4s5.7 1.8 7.1 5.4"/></svg>',
-  copy: '<svg class="ico ico-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V7.5A2.5 2.5 0 0 1 7.5 5H15"/></svg>',
-  check: '<svg class="ico ico-check" viewBox="0 0 24 24" aria-hidden="true"><path pathLength="1" d="M5 12.6l4.1 4.1L19 7.2"/></svg>',
+  copy:
+    '<span class="copy-ico">' +
+    '<svg class="ico ico-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V7.5A2.5 2.5 0 0 1 7.5 5H15"/></svg>' +
+    '<svg class="ico ico-check" viewBox="0 0 24 24" aria-hidden="true"><path pathLength="1" d="M5 12.6l4.1 4.1L19 7.2"/></svg>' +
+    "</span>",
+  tick: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.6l4.1 4.1L19 7.2"/></svg>',
   trash: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9.5 7V4.8h5V7M6.5 7l.9 12.2h9.2L17.5 7"/></svg>',
 };
 
@@ -294,7 +319,7 @@ function toast(message) {
   node.textContent = message;
   node.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => node.classList.remove("show"), 2600);
+  toastTimer = setTimeout(() => node.classList.remove("show"), 2800);
 }
 
 // Two presses: the first arms the button for three seconds, the second runs the action.
@@ -338,13 +363,14 @@ async function copyText(text) {
 
 /* ---------- Theme and settings bridge ---------- */
 
-const readTheme = () => (store.get(KEYS.theme) === "light" ? "light" : "dark");
+// Light is the default. Dark is chosen in Settings.
+const readTheme = () => (store.get(KEYS.theme) === "dark" ? "dark" : "light");
 
 function applyTheme(theme, persist = true) {
-  const next = theme === "light" ? "light" : "dark";
+  const next = theme === "dark" ? "dark" : "light";
   html.dataset.theme = next;
   document.querySelector('meta[name="theme-color"]')
-    ?.setAttribute("content", next === "light" ? "#F6F7F9" : "#0D1117");
+    ?.setAttribute("content", next === "dark" ? "#111720" : "#FFFFFF");
   document.querySelectorAll('input[name="theme"]').forEach((input) => {
     input.checked = input.value === next;
   });
@@ -355,8 +381,8 @@ function readSettings() {
   const temp = parseFloat(store.get(KEYS.temp));
   const maxTokens = parseFloat(store.get(KEYS.maxTokens));
   return {
-    temp: round1(clamp(Number.isFinite(temp) ? temp : 0.1, 0, 1)),
-    maxTokens: Math.round(clamp(Number.isFinite(maxTokens) ? maxTokens : 512, 128, 2048)),
+    temp: round1(clamp(Number.isFinite(temp) ? temp : DEFAULT_TEMP, 0, 1)),
+    maxTokens: Math.round(clamp(Number.isFinite(maxTokens) ? maxTokens : 512, MIN_TOKENS, 2048)),
     systemPrompt: (store.get(KEYS.systemPrompt) ?? "").trim(),
   };
 }
@@ -432,16 +458,19 @@ function syncGreeting() {
 
 const blankChat = () => ({ title: "", messages: [], date: 0 });
 
-let live = blankChat();         // the chat being written
-let viewing = null;             // a saved chat shown read-only, or null
+let live = blankChat();          // the chat being written
+let viewing = null;              // a saved chat shown read-only, or null
 let replyBusy = false;
 let draftTimer = 0;
 let modelReady = false;
 let modelLoading = false;
-let introFinish = null;         // ends the cutscene early when set
-let currentMode = DEFAULT_MODE; // the mode the user has selected
-let loadedMode = null;          // the mode of the engine that is loaded
-let loadedAttempt = null;       // { name, nCtx, lowRam } for the loaded engine
+let introFinish = null;          // ends the cutscene early when set
+let currentMode = DEFAULT_MODE;  // the mode the user has selected
+let loadedMode = null;           // the mode of the engine that is loaded
+let loadedAttempt = null;        // { name, nCtx, lowRam } for the loaded engine
+let activeHalt = null;           // stops the reply in progress, when there is one
+let renderFrame = 0;             // the animation frame that is redrawing a streaming reply
+let pendingRender = null;        // the newest text waiting to be drawn
 
 const readChats = () => {
   const list = store.getJSON(KEYS.chats, []);
@@ -456,7 +485,7 @@ const titleFrom = (messages) => {
 
 function showTitle(value) {
   el.chatTitle.value = value;
-  document.title = value ? `${value} · Solance` : "Solance";
+  document.title = value ? `${value} · Sol` : "Sol";
 }
 
 function readDraft() {
@@ -695,9 +724,26 @@ function renderMessageText(node, text, isAssistant) {
   }
 }
 
+// Removes the chat markers, and hides a marker that is still arriving at the end of the text.
+function cleanModelText(raw) {
+  let text = String(raw ?? "");
+  for (const marker of STOP_MARKERS) text = text.split(marker).join("");
+  return text.replace(/<\|[^|>\n]*$/, "");
+}
+
+// The position of the earliest stop marker, or -1. Used to cut the reply the moment the model ends.
+function firstMarker(text) {
+  let best = -1;
+  for (const marker of STOP_MARKERS) {
+    const at = text.indexOf(marker);
+    if (at !== -1 && (best === -1 || at < best)) best = at;
+  }
+  return best;
+}
+
 // Splits raw model output into reasoning and answer. Works while the reply is still streaming.
 function splitThink(raw) {
-  const text = String(raw ?? "").replace(/<\|im_(start|end)\|>/g, "");
+  const text = cleanModelText(raw);
   const open = text.indexOf(THINK_OPEN);
   if (open === -1) return { hasThink: false, thinking: false, think: "", answer: text.trim() };
 
@@ -716,8 +762,7 @@ function splitThink(raw) {
 }
 
 // Shows an assistant reply. Reasoning sits in a drawer that stays open while it streams and
-// closes when the answer starts. The drawer and answer are kept between updates, so the user's
-// own open or closed choice is not reset on every token.
+// closes when the answer starts. The drawer keeps its place between updates.
 function renderAssistant(bubble, raw) {
   bubble._raw = raw;
   const parts = splitThink(raw);
@@ -739,7 +784,7 @@ function renderAssistant(bubble, raw) {
     drawer.dataset.thinking = String(parts.thinking);
     drawer.querySelector("summary").textContent = parts.thinking ? "Thinking…" : "Reasoning";
     drawer.querySelector(".think-body").textContent = parts.think;
-    if (wasThinking && !parts.thinking) drawer.open = false; // closes once the answer starts
+    if (wasThinking && !parts.thinking) drawer.open = false;
   }
 
   let answer = bubble.querySelector(":scope > .answer");
@@ -759,7 +804,7 @@ function copyableText(bubble) {
 
 // The text stored for a finished reply. Closes an unfinished reasoning block and adds any note.
 function finishRaw(raw, note) {
-  let text = String(raw ?? "").replace(/<\|im_(start|end)\|>/g, "");
+  let text = cleanModelText(raw);
   if (splitThink(text).thinking) text += THINK_CLOSE;
   if (note) text = text ? `${text}\n\n${note}` : note;
   return text;
@@ -769,9 +814,8 @@ function copyButton(bubble) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "copy-btn";
-  btn.title = "Copy";
   btn.setAttribute("aria-label", "Copy message");
-  btn.innerHTML = ICON.copy + ICON.check;
+  btn.innerHTML = `${ICON.copy}<span class="copy-label">Copy</span>`;
 
   let timer = 0;
   btn.addEventListener("click", async () => {
@@ -779,9 +823,14 @@ function copyButton(bubble) {
       toast("Couldn’t copy. Select the text instead.");
       return;
     }
+    const label = btn.querySelector(".copy-label");
     btn.classList.add("copied");
+    label.textContent = "Copied";
     clearTimeout(timer);
-    timer = setTimeout(() => btn.classList.remove("copied"), 1600);
+    timer = setTimeout(() => {
+      btn.classList.remove("copied");
+      label.textContent = "Copy";
+    }, 1600);
   });
   return btn;
 }
@@ -835,6 +884,25 @@ function updateBubble(bubble, raw) {
   updateScrollButton();
 }
 
+// Redraws at most once per frame while a reply streams. Redrawing on every token is slow on phones.
+function queueRender(bubble, raw) {
+  pendingRender = { bubble, raw };
+  if (!renderFrame) renderFrame = requestAnimationFrame(flushRender);
+}
+
+function flushRender() {
+  renderFrame = 0;
+  const job = pendingRender;
+  pendingRender = null;
+  if (job) updateBubble(job.bubble, job.raw);
+}
+
+function cancelQueuedRender() {
+  if (renderFrame) cancelAnimationFrame(renderFrame);
+  renderFrame = 0;
+  pendingRender = null;
+}
+
 /* ---------- Chat page: composer ---------- */
 
 function autoGrow() {
@@ -847,14 +915,17 @@ function autoGrow() {
   box.style.overflowY = box.scrollHeight > max ? "auto" : "hidden";
 }
 
+// Shows Send or Stop, and keeps the pickers in step with the settings.
 function syncComposer() {
+  el.sendBtn.hidden = replyBusy;
+  el.stopBtn.hidden = !replyBusy;
   el.sendBtn.disabled = replyBusy || !el.userInput.value.trim();
-  el.sendBtn.classList.toggle("busy", replyBusy);
   el.composerBox.classList.toggle("is-busy", replyBusy);
-  el.composerLabel.textContent = replyBusy ? "Solance is replying…"
+  el.composerLabel.textContent = replyBusy ? "Sol is replying…"
     : viewing ? "Saved chat · send to start a new one"
     : "Type here";
-  el.userInput.placeholder = viewing ? "Send a message to start a new chat" : "Message Solance…";
+  el.userInput.placeholder = viewing ? "Send a message to start a new chat" : "Ask Sol anything…";
+  renderPickers();
 }
 
 function submit() {
@@ -913,7 +984,7 @@ function buildPrompt(userText, mode, docs) {
 
 const estimateTokens = (text) => Math.ceil(text.length / CHARS_PER_TOKEN);
 
-// The largest reply that still fits after the prompt. Below MIN_REPLY_TOKENS, the prompt is too long.
+// The largest reply that still fits after the prompt. The Deep Research floor applies only in Deep.
 function replyLimit(prompt, mode) {
   const wanted = Number(window.SOLANCE_SETTINGS.maxTokens) || 512;
   const asked = mode === "deep" ? Math.max(wanted, DEEP_MIN_TOKENS) : wanted;
@@ -949,8 +1020,13 @@ async function onSubmit(event) {
   }
 
   if (!modelReady) {
-    setLoaderText(`Download the ${MODE_LABEL[currentMode]} model first. It only happens once.`);
+    setLoaderText(`Download the ${modeLabel(currentMode)} model first. It only happens once.`);
     nudgeLoader();
+    return;
+  }
+
+  if (engineBusy) {
+    toast("Sol is still finishing the last reply. Try again in a moment.");
     return;
   }
 
@@ -979,42 +1055,95 @@ async function answerSol() {
   scrollToLatest(false);
 }
 
+// Streams one reply. It stops on its own at the model's end marker, when the user presses Stop,
+// or when a watchdog fires. Every stop path ends with a clear message or a clean answer.
 async function streamReply(prompt, limit) {
   const tempValue = Number(window.SOLANCE_SETTINGS.temp);
   const { row, bubble } = addMessage("assistant");
   row.classList.add("streaming");
   replyBusy = true;
-  scrollToLatest(false);
   syncComposer();
+  scrollToLatest(false);
 
-  let latest = "";
+  const controller = new AbortController();
+  const aborted = new Promise((resolve) => controller.signal.addEventListener("abort", resolve, { once: true }));
+  let stopReason = null;           // "user" | "marker" | "stalled" | "slow"
+  let closed = false;              // true once this reply's UI has been finished
   let failure = null;
+  let latest = "";
+  let tokens = 0;
+
+  const halt = (reason) => {
+    if (stopReason) return;
+    stopReason = reason;
+    controller.abort();
+  };
+  activeHalt = halt;
+
+  const started = performance.now();
+  let firstAt = 0;
+  let lastAt = started;
+
+  const watchdog = setInterval(() => {
+    const now = performance.now();
+    if (!firstAt && now - started > FIRST_TOKEN_TIMEOUT_MS) halt("stalled");
+    else if (firstAt && now - lastAt > STALL_TIMEOUT_MS) halt("stalled");
+    else if (now - started > MAX_REPLY_MS) halt("slow");
+  }, 1000);
+
+  const clearEngineBusy = () => { engineBusy = false; };
+
   try {
-    await wllama.createCompletion(prompt, {
+    const completion = wllama.createCompletion(prompt, {
       nPredict: limit,
       sampling: {
-        temp: Number.isFinite(tempValue) ? tempValue : 0.1,
+        temp: Number.isFinite(tempValue) ? tempValue : DEFAULT_TEMP,
         top_p: 0.9,
         penalty_repeat: 1.08,
       },
       stopTokens: STOP_TOKENS,
+      abortSignal: controller.signal,
       onNewToken: (_token, _piece, currentText) => {
+        if (closed) return;
+        const now = performance.now();
+        if (!firstAt) firstAt = now;
+        lastAt = now;
+        tokens += 1;
+
+        const cut = firstMarker(currentText);
+        if (cut !== -1) {
+          latest = currentText.slice(0, cut);
+          queueRender(bubble, latest);
+          halt("marker");
+          return;
+        }
         latest = currentText;
-        updateBubble(bubble, latest);
+        queueRender(bubble, latest);
       },
     });
+
+    engineBusy = true;
+    completion.then(clearEngineBusy, clearEngineBusy);
+
+    // Resolves when the engine finishes or when we stop. Stopping never waits on the engine.
+    await Promise.race([completion, aborted]);
   } catch (err) {
-    console.error(err);
-    failure = err;
+    if (!stopReason) failure = err;
   } finally {
+    closed = true;
+    clearInterval(watchdog);
+    cancelQueuedRender();
+    activeHalt = null;
     row.classList.remove("streaming");
+
+    const decodeSeconds = firstAt ? (performance.now() - firstAt) / 1000 : 0;
+    const perSecond = decodeSeconds > 0 ? (tokens / decodeSeconds).toFixed(2) : "0";
+    const totalSeconds = ((performance.now() - started) / 1000).toFixed(1);
+    console.info(`[Sol] ${tokens} tokens in ${totalSeconds} s, ${perSecond} tokens/s after the first. Stop: ${stopReason ?? "finished"}.`);
+
     const parts = splitThink(latest);
-    const note = failure
-      ? `Solance couldn’t finish that reply. ${failure.message ?? ""}`.trim()
-      : parts.answer ? ""
-      : parts.hasThink ? "The reasoning ran out before an answer was written. Try a higher Max tokens setting in Advanced."
-      : "No reply was produced. Try rephrasing.";
-    renderAssistant(bubble, finishRaw(latest, note));
+    renderAssistant(bubble, finishRaw(latest, replyNote({ failure, stopReason, parts })));
+
     replyBusy = false;
     syncComposer();
     saveDraft();
@@ -1023,36 +1152,90 @@ async function streamReply(prompt, limit) {
   }
 }
 
-/* ---------- Chat page: temperature under the composer ---------- */
+// The note shown at the end of a reply that did not finish cleanly. Empty when nothing needs saying.
+function replyNote({ failure, stopReason, parts }) {
+  if (failure) return `Sol couldn’t finish that reply. ${failure.message ?? ""}`.trim();
+  if (stopReason === "stalled") {
+    return "Sol stopped responding. This device may be busy or short on memory. Close other tabs and try again, or lower Max tokens in Advanced.";
+  }
+  if (stopReason === "slow") {
+    return "This reply took longer than four minutes, so it was stopped. Try a lower Max tokens setting in Advanced, or close other tabs.";
+  }
+  if (stopReason === "user") return parts.answer ? "" : "Stopped.";
+  if (parts.answer) return "";
+  if (parts.hasThink) return "The reasoning ran out before an answer was written. Try a higher Max tokens setting in Advanced.";
+  return "No reply was produced. Try rephrasing.";
+}
 
-function buildTone() {
-  el.toneMarks.replaceChildren(...TONES.map((tone) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.dataset.v = String(tone.v);
-    btn.textContent = tone.label;
-    btn.style.setProperty("--p", String(tone.v));
-    btn.setAttribute("aria-label", `${tone.label}, temperature ${tone.v.toFixed(1)}`);
-    btn.addEventListener("click", () => setTemp(tone.v));
-    return btn;
+/* ---------- Chat page: pickers for model and temperature ---------- */
+
+function closeMenus() {
+  document.querySelectorAll(".picker .menu").forEach((menu) => { menu.hidden = true; });
+  document.querySelectorAll(".picker .pill").forEach((btn) => btn.setAttribute("aria-expanded", "false"));
+}
+
+function togglePicker(button, menu) {
+  const opening = menu.hidden;
+  closeMenus();
+  if (opening) {
+    menu.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+    menu.querySelector('[aria-checked="true"]')?.focus({ preventScroll: true });
+  }
+}
+
+// Builds one menu from its options. Choosing an item closes the menu and calls onPick with its value.
+function buildMenu(menu, options, onPick) {
+  menu.replaceChildren(...options.map((opt) => {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "menu-item";
+    item.setAttribute("role", "menuitemradio");
+    item.dataset.value = String(opt.value);
+
+    const text = document.createElement("span");
+    text.className = "mi-text";
+    const title = document.createElement("span");
+    title.className = "mi-title";
+    title.textContent = opt.label;
+    const desc = document.createElement("span");
+    desc.className = "mi-desc";
+    desc.textContent = opt.desc;
+    text.append(title, desc);
+
+    const check = document.createElement("span");
+    check.className = "mi-check";
+    check.innerHTML = ICON.tick;
+
+    item.append(text, check);
+    item.addEventListener("click", () => {
+      closeMenus();
+      onPick(opt.value);
+    });
+    return item;
   }));
+}
+
+// Shows the current choice on each pill and ticks it in its menu.
+function renderPickers() {
+  if (!el.modeName || !el.tempName) return;
+  el.modeName.textContent = modeLabel(currentMode);
+  el.modeMenu.querySelectorAll(".menu-item").forEach((item) => {
+    item.setAttribute("aria-checked", String(item.dataset.value === currentMode));
+  });
+
+  const temp = window.SOLANCE_SETTINGS.temp;
+  const nearest = TEMP_OPTIONS.reduce((best, t) => (Math.abs(t.value - temp) < Math.abs(best.value - temp) ? t : best));
+  el.tempName.textContent = nearest.label;
+  el.tempMenu.querySelectorAll(".menu-item").forEach((item) => {
+    item.setAttribute("aria-checked", String(item.dataset.value === String(nearest.value)));
+  });
 }
 
 function setTemp(value) {
   const temp = round1(clamp(Number(value), 0, 1));
   commit({ temp });
-  renderTone();
-}
-
-function renderTone() {
-  const temp = window.SOLANCE_SETTINGS.temp;
-  const nearest = TONES.reduce((best, t) => (Math.abs(t.v - temp) < Math.abs(best.v - temp) ? t : best));
-  el.tempSlider.value = temp;
-  el.toneValue.textContent = temp.toFixed(1);
-  el.toneName.textContent = nearest.label;
-  el.toneMarks.querySelectorAll("button").forEach((btn) => {
-    btn.setAttribute("aria-pressed", String(Number(btn.dataset.v) === nearest.v));
-  });
+  renderPickers();
 }
 
 /* ---------- Chat page: the Sol introduction ---------- */
@@ -1147,22 +1330,18 @@ function environmentReport() {
 
 // Returns a description of the problem, or null when the link looks right.
 function checkModelUrl(url, label) {
-  if (url.includes("FILL_IN")) {
-    return `${label} isn’t set yet. Add its file name to MODEL_FILES in ui.js.`;
-  }
-  if (!url.startsWith("https://")) return `${label} isn’t a valid web address.`;
+  if (url.includes("FILL_IN")) return `${label} isn’t set yet. Add its file name to MODEL_FILES in ui.js.`;
   let parsed;
   try {
     parsed = new URL(url);
   } catch {
     return `${label} isn’t a valid web address.`;
   }
+  if (parsed.protocol !== "https:") return `${label} must start with https://.`;
   if (parsed.pathname.includes("/blob/")) {
     return `${label} uses /blob/, which is the Hugging Face web page. It should use /resolve/ so it points at the file.`;
   }
-  if (!parsed.pathname.includes("/resolve/")) {
-    return `${label} should contain /resolve/main/ for a Hugging Face file.`;
-  }
+  if (!parsed.pathname.includes("/resolve/")) return `${label} should contain /resolve/main/ for a Hugging Face file.`;
   if (!/\.gguf$/i.test(parsed.pathname)) return `${label} must end in a .gguf file name.`;
   return null;
 }
@@ -1174,7 +1353,13 @@ async function probeEngineFile() {
   try {
     res = await fetch(url, { method: "HEAD" });
   } catch (err) {
-    throw new EngineError("check", "Couldn’t reach the engine file on jsDelivr. Check your connection.", err);
+    throw new EngineError(
+      "check",
+      navigator.onLine
+        ? "Couldn’t reach the engine file on jsDelivr. Check the connection and try again."
+        : OFFLINE_MESSAGE,
+      err,
+    );
   }
   if (!res.ok) {
     throw new EngineError(
@@ -1182,7 +1367,7 @@ async function probeEngineFile() {
       `The engine file returned ${res.status}. WLLAMA_VERSION in ui.js may not match a published @wllama/wllama version.`,
     );
   }
-  console.info("[Solance] engine file found:", url);
+  console.info("[Sol] engine file found:", url);
 }
 
 // Checks every file in the list. Only a clear "not found" or "forbidden" stops the load here.
@@ -1192,7 +1377,7 @@ async function probeModels(urls) {
     try {
       res = await fetch(url, { method: "HEAD" });
     } catch (err) {
-      console.warn("[Solance] Couldn’t pre-check a model file. Loading will still be tried.", err);
+      console.warn("[Sol] Couldn’t pre-check a model file. Loading will still be tried.", err);
       return;
     }
     if ([401, 403, 404].includes(res.status)) {
@@ -1201,7 +1386,7 @@ async function probeModels(urls) {
         `A model file returned ${res.status}. Check its name in the Hugging Face repository, and make sure the repository is public.`,
       );
     }
-    console.info("[Solance] model file responded:", res.status, url);
+    console.info("[Sol] model file responded:", res.status, url);
   }));
 }
 
@@ -1221,7 +1406,7 @@ async function safeExit(engine, reason) {
   try {
     await engine.exit();
   } catch (err) {
-    console.warn(`[Solance] exit() after ${reason} failed. Ignored, so the real error is shown instead.`, err);
+    console.warn(`[Sol] exit() after ${reason} failed. Ignored, so the real error is shown instead.`, err);
   }
 }
 
@@ -1240,7 +1425,7 @@ async function clearPartialModel(url) {
       }
     }
   } catch (err) {
-    console.warn("[Solance] Couldn’t clear the Cache Storage copy.", err);
+    console.warn("[Sol] Couldn’t clear the Cache Storage copy.", err);
   }
 
   try {
@@ -1253,7 +1438,7 @@ async function clearPartialModel(url) {
       for (const name of names) await root.removeEntry(name, { recursive: true });
     }
   } catch (err) {
-    console.warn("[Solance] Couldn’t clear the private file copy.", err);
+    console.warn("[Sol] Couldn’t clear the private file copy.", err);
   }
 }
 
@@ -1266,7 +1451,7 @@ async function clearPartialModels(urls) {
 function planAttempts(mode) {
   const urls = sourceUrls(mode, isMobileOrTablet);
   const primary = {
-    name: `${MODE_LABEL[mode]} model`,
+    name: `${modeLabel(mode)} model`,
     urls,
     source: isMobileOrTablet ? urls : urls[0],
     nCtx: isMobileOrTablet ? N_CTX_MOBILE : N_CTX_DESKTOP,
@@ -1282,16 +1467,39 @@ function planAttempts(mode) {
   return store.get(lowRamKey(mode)) === "1" ? [fallback] : [primary, fallback];
 }
 
+let lastProgressAt = 0;
+let downloadWatch = 0;
+
+function startDownloadWatch() {
+  stopDownloadWatch();
+  lastProgressAt = performance.now();
+  downloadWatch = setInterval(() => {
+    if (performance.now() - lastProgressAt > DOWNLOAD_STALL_MS) {
+      setLoaderText(navigator.onLine
+        ? "The download has stalled. Sol is still trying. Check your connection if this continues."
+        : OFFLINE_MESSAGE);
+    }
+  }, 5000);
+}
+
+function stopDownloadWatch() {
+  clearInterval(downloadWatch);
+  downloadWatch = 0;
+}
+
 // Creates a new engine and loads one model into it. A failed engine is dropped, never reused.
-async function createAndLoad(Wllama, attempt) {
-  console.info(`[Solance] loading the ${attempt.name} with n_ctx ${attempt.nCtx}`, attempt.urls);
+// If a multi-thread load fails, it is retried once on a single thread.
+async function createAndLoad(Wllama, attempt, threads) {
+  console.info(`[Sol] loading the ${attempt.name} with n_ctx ${attempt.nCtx} and ${threads} thread(s)`, attempt.urls);
   const engine = await engineStep("create", async () => new Wllama(WASM_PATHS));
   try {
     setLoaderText(`Downloading the ${attempt.name}…`);
     await engineStep("load", () => engine.loadModelFromUrl(attempt.source, {
       n_ctx: attempt.nCtx,
+      n_threads: threads,
       ...MEMORY_OPTIONS,
       progressCallback: ({ loaded, total }) => {
+        lastProgressAt = performance.now();
         const pct = total ? Math.min(100, (loaded / total) * 100) : 0;
         el.progressBar.style.width = `${pct.toFixed(1)}%`;
         setLoaderText(`Downloading the ${attempt.name}… ${Math.round(pct)}%`);
@@ -1300,17 +1508,21 @@ async function createAndLoad(Wllama, attempt) {
     return engine;
   } catch (err) {
     await safeExit(engine, "a failed load");
+    if (threads > 1 && THREAD_ERROR.test(`${err?.cause?.message ?? ""} ${err?.message ?? ""}`)) {
+      console.warn("[Sol] Multi-thread load failed. Retrying on one thread.", err);
+      return createAndLoad(Wllama, attempt, 1);
+    }
     throw err;
   }
 }
 
 // Tries the attempts in order. A memory failure clears that model's partial files and moves on.
 // Other errors are thrown at once.
-async function loadWithFallback(Wllama, attempts, mode) {
+async function loadWithFallback(Wllama, attempts, mode, threads) {
   for (let i = 0; i < attempts.length; i += 1) {
     const attempt = attempts[i];
     try {
-      const engine = await createAndLoad(Wllama, attempt);
+      const engine = await createAndLoad(Wllama, attempt, threads);
       loadedAttempt = { name: attempt.name, nCtx: attempt.nCtx, lowRam: attempt.lowRam };
       if (attempt.lowRam) store.set(lowRamKey(mode), "1");
       return engine;
@@ -1320,7 +1532,7 @@ async function loadWithFallback(Wllama, attempts, mode) {
       el.progressBar.style.width = "0%";
       const next = attempts[i + 1];
       if (!next) throw err;
-      console.warn(`[Solance] The ${attempt.name} ran out of memory. Trying the ${next.name} at n_ctx ${next.nCtx}.`, err);
+      console.warn(`[Sol] The ${attempt.name} ran out of memory. Trying the ${next.name} at n_ctx ${next.nCtx}.`, err);
       setLoaderText("This device can’t hold that model. Trying the smaller one…");
     }
   }
@@ -1335,13 +1547,18 @@ async function loadModel() {
   el.loadBtn.disabled = true;
   el.loadBtn.textContent = "Downloading…";
   el.loaderBanner.classList.add("is-loading");
-  setLoaderText(`Checking the ${MODE_LABEL[mode]} model…`);
+  setLoaderText(`Checking the ${modeLabel(mode)} model…`);
+  startDownloadWatch();
 
   try {
+    if (!navigator.onLine) throw new EngineError("check", OFFLINE_MESSAGE);
+
     const attempts = planAttempts(mode);
-    console.info("[Solance] environment", {
+    const threads = engineThreads();
+    console.info("[Sol] environment", {
       ...environmentReport(),
       mode,
+      threads,
       lowRamDevice: store.get(lowRamKey(mode)) === "1",
     });
 
@@ -1364,7 +1581,7 @@ async function loadModel() {
     loadedMode = null;
     modelReady = false;
 
-    const engine = await loadWithFallback(Wllama, attempts, mode);
+    const engine = await loadWithFallback(Wllama, attempts, mode, threads);
 
     // Stored only after a successful load, so a failed engine is never reused.
     wllama = engine;
@@ -1374,57 +1591,48 @@ async function loadModel() {
     el.statusDot.classList.add("ready");
     el.loaderBanner.classList.add("is-ready");
     const smaller = loadedAttempt?.lowRam ? " This device is using the smaller model." : "";
-    setLoaderText(`Ready in ${MODE_LABEL[mode]} mode. Replies are generated on this device.${smaller}`);
-    console.info("[Solance] model loaded", loadedAttempt);
+    setLoaderText(`Ready in ${modeLabel(mode)} mode. Replies are generated on this device.${smaller}`);
+    console.info("[Sol] model loaded", loadedAttempt);
     toast("Model ready on this device");
   } catch (err) {
     const failure = err instanceof EngineError
       ? err
       : new EngineError("unknown", err?.message || String(err), err);
-    const memory = isMemoryFailure(failure);
 
-    console.error(`[Solance] Model load failed at the "${failure.stage}" step: ${failure.message}`);
-    console.error("[Solance] Underlying error:", failure.cause ?? failure);
+    console.error(`[Sol] Model load failed at the "${failure.stage}" step: ${failure.message}`);
+    console.error("[Sol] Underlying error:", failure.cause ?? failure);
 
-    const hint = memory ? MEMORY_HINT : (ENGINE_HINTS[failure.stage] ?? "");
-    setLoaderText(`Couldn’t load the model at the ${failure.stage} step. ${failure.message} ${hint}`.trim());
+    if (!navigator.onLine) {
+      setLoaderText(OFFLINE_MESSAGE);
+    } else {
+      const hint = isMemoryFailure(failure) ? MEMORY_HINT : (ENGINE_HINTS[failure.stage] ?? "");
+      setLoaderText(`Couldn’t load the model at the ${failure.stage} step. ${failure.message} ${hint}`.trim());
+    }
     el.loadBtn.disabled = false;
     el.loadBtn.textContent = "Try again";
   } finally {
+    stopDownloadWatch();
     modelLoading = false;
     el.loaderBanner.classList.remove("is-loading");
   }
 }
 
-/* ---------- Chat page: Fast and Deep Research modes ---------- */
+/* ---------- Chat page: switching models ---------- */
 
-function renderMode() {
-  if (!el.modeFast || !el.modeDeep) return;
-  el.modeFast.setAttribute("aria-pressed", String(currentMode === "fast"));
-  el.modeDeep.setAttribute("aria-pressed", String(currentMode === "deep"));
-}
-
-// Changing mode closes the loaded engine and resets its state. If a model was loaded, the new
-// mode's model loads straight away. Otherwise the banner just describes the choice.
+// Changing model closes the loaded engine and resets its state. If a model was loaded, the new
+// model loads straight away. Otherwise the banner describes the choice.
 async function switchMode(next) {
   if (next === currentMode) return;
-  if (replyBusy) {
-    toast("Wait for the reply to finish");
-    renderMode();
-    return;
-  }
-  if (modelLoading) {
-    toast("Wait for the model to finish loading");
-    renderMode();
-    return;
-  }
+  if (replyBusy) return toast("Wait for the reply to finish");
+  if (modelLoading) return toast("Wait for the model to finish loading");
+  if (engineBusy) return toast("Sol is still finishing the last reply");
 
   const wasReady = modelReady;
   currentMode = next;
   store.set(KEYS.mode, next);
-  renderMode();
+  renderPickers();
 
-  if (wllama) await safeExit(wllama, "switching modes");
+  if (wllama) await safeExit(wllama, "switching models");
   wllama = null;
   loadedMode = null;
   loadedAttempt = null;
@@ -1437,7 +1645,7 @@ async function switchMode(next) {
   syncComposer();
 
   if (wasReady) {
-    toast(`Loading the ${MODE_LABEL[next]} model…`);
+    toast(`Loading the ${modeLabel(next)} model…`);
     await loadModel();
   } else {
     setLoaderText(idleText(next));
@@ -1452,13 +1660,17 @@ function initChat() {
   showTitle(live.title);
   renderProfile();
   syncGreeting();
-  renderMode();
   setLoaderText(idleText(currentMode));
   renderTranscript(live.messages);
   renderChats();
   initRefs();
-  buildTone();
-  renderTone();
+
+  // Model and temperature menus
+  buildMenu(el.modeMenu, MODE_OPTIONS, (value) => switchMode(value));
+  buildMenu(el.tempMenu, TEMP_OPTIONS, (value) => setTemp(value));
+  el.modeBtn.addEventListener("click", () => togglePicker(el.modeBtn, el.modeMenu));
+  el.tempBtn.addEventListener("click", () => togglePicker(el.tempBtn, el.tempMenu));
+  renderPickers();
   syncComposer();
   autoGrow();
   setInterval(syncGreeting, 60_000);
@@ -1468,11 +1680,21 @@ function initChat() {
   el.sidebarToggle.addEventListener("click", () => setSidebar(false));
   el.menuBtn.addEventListener("click", () => setSidebar(true));
   el.scrim.addEventListener("click", () => setSidebar(false));
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && mobileMedia.matches) setSidebar(false);
-  });
   mobileMedia.addEventListener("change", () => {
     setSidebar(!mobileMedia.matches && store.get(KEYS.sidebar) !== "closed", { remember: false });
+  });
+
+  // Escape closes an open menu first, then stops a reply, then closes the sidebar on phones.
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    if (document.querySelector(".picker .menu:not([hidden])")) closeMenus();
+    else if (replyBusy) activeHalt?.("user");
+    else if (mobileMedia.matches) setSidebar(false);
+  });
+
+  // Clicking anywhere outside a menu closes it.
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest(".picker")) closeMenus();
   });
 
   // Chats
@@ -1489,7 +1711,7 @@ function initChat() {
   });
   el.chatTitle.addEventListener("input", () => {
     live.title = el.chatTitle.value.trim().slice(0, 80);
-    document.title = live.title ? `${live.title} · Solance` : "Solance";
+    document.title = live.title ? `${live.title} · Sol` : "Sol";
     renderChats();
     scheduleDraftSave();
   });
@@ -1502,6 +1724,7 @@ function initChat() {
 
   // Composer
   el.chatForm.addEventListener("submit", onSubmit);
+  el.stopBtn.addEventListener("click", () => activeHalt?.("user"));
   el.userInput.addEventListener("input", () => {
     autoGrow();
     syncComposer();
@@ -1520,20 +1743,6 @@ function initChat() {
     });
   });
 
-  // Mode
-  if (el.modeFast && el.modeDeep) {
-    el.modeFast.addEventListener("click", () => switchMode("fast"));
-    el.modeDeep.addEventListener("click", () => switchMode("deep"));
-  }
-
-  // Temperature
-  el.toneToggle.addEventListener("click", () => {
-    const opening = el.tonePanel.hidden;
-    el.tonePanel.hidden = !opening;
-    el.toneToggle.setAttribute("aria-expanded", String(opening));
-  });
-  el.tempSlider.addEventListener("input", () => setTemp(el.tempSlider.value));
-
   // Introduction and model
   el.csSkip.addEventListener("click", () => introFinish?.());
   el.csContinue.addEventListener("click", () => introFinish?.());
@@ -1541,6 +1750,11 @@ function initChat() {
   el.chatLog.addEventListener("scroll", updateScrollButton, { passive: true });
   el.scrollBtn.addEventListener("click", () => scrollToLatest(true));
   window.addEventListener("resize", autoGrow);
+
+  // Connection changes. Replies run on the device, so only downloads need the network.
+  window.addEventListener("offline", () => {
+    if (modelLoading) setLoaderText(OFFLINE_MESSAGE);
+  });
 
   // Save the open chat whenever the page is left or hidden.
   window.addEventListener("pagehide", saveDraft);
@@ -1598,7 +1812,7 @@ function initSettings() {
     renderSettingsProfile();
   });
 
-  // Signing out and deleting the account are gone. The two buttons below reset local data instead.
+  // There are no accounts. These two buttons reset local data instead.
   el.profileSignout.textContent = "Reset name and photo";
   el.profileSignout.addEventListener("click", () => armButton(el.profileSignout, () => {
     store.remove(KEYS.profile);
@@ -1610,7 +1824,7 @@ function initSettings() {
   el.profileDelete.addEventListener("click", () => armButton(el.profileDelete, () => {
     [
       KEYS.profile, KEYS.chats, KEYS.draft, KEYS.systemPrompt, KEYS.mode, KEYS.refDocs,
-      KEYS.lowRam, lowRamKey("fast"), lowRamKey("deep"),
+      lowRamKey("fast"), lowRamKey("deep"),
     ].forEach((key) => store.remove(key));
     toast("Local data deleted");
     setTimeout(() => location.replace("index.html"), 600);
