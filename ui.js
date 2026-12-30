@@ -1106,8 +1106,8 @@ async function onSubmit(event) {
     ensureModel(currentMode);
     return;
   }
-
-  const prompt = buildPrompt(text, active.mode, referenceBlock());
+  const turn = buildTurn(text, active.mode, referenceBlock());
+  const prompt = toChatML(turn);
   const limit = replyLimit(prompt, active);
   if (limit < MIN_REPLY_TOKENS) {
     toast("These reference documents are too long for this device. Shorten them or clear them.");
