@@ -1212,13 +1212,17 @@ function replyNote(stopReason, failure, parts) {
 }
 
 // Starts generation on whichever engine is loaded. Both return a promise and a stop function.
-function startJob(engine, prompt, limit, temp, onText) {
+// Starts generation on whichever engine is loaded. Both return a promise and a stop function.
+function startJob(engine, prompt, limit, temp, onText, turn) {
   if (engine.kind === "webgpu") {
     const llm = engine.handle;
     let stopped = false;
     const done = (async () => {
-      const stream = await llm.completions.create({
-        prompt,
+      const stream = await llm.chat.completions.create({
+        messages: [
+          { role: "system", content: turn.system },
+          { role: "user", content: turn.user },
+        ],
         stream: true,
         max_tokens: limit,
         temperature: temp,
@@ -1229,7 +1233,7 @@ function startJob(engine, prompt, limit, temp, onText) {
       let text = "";
       for await (const chunk of stream) {
         if (stopped) break;
-        text += chunk.choices?.[0]?.text ?? "";
+        text += chunk.choices?.[0]?.delta?.content ?? "";
         onText(text);
       }
     })();
@@ -1240,6 +1244,18 @@ function startJob(engine, prompt, limit, temp, onText) {
         llm.interruptGenerate?.();
       },
     };
+  }
+
+  const controller = new AbortController();
+  const done = engine.handle.createCompletion(prompt, {
+    nPredict: limit,
+    sampling: { temp, top_p: 0.9, penalty_repeat: 1.08 },
+    stopTokens: STOP_TOKENS,
+    abortSignal: controller.signal,
+    onNewToken: (_token, _piece, currentText) => onText(currentText),
+  });
+  return { done, stop: () => controller.abort() };
+}
   }
 
   const controller = new AbortController();
