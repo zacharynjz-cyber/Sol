@@ -1118,7 +1118,7 @@ async function onSubmit(event) {
 }
 
 // Streams one reply. It ends at the model's end marker, when Stop is pressed, or when a watchdog fires.
-async function streamReply(prompt, limit) {
+  const prefix = engine.kind === "cpu" && engine.mode === "deep" ? DEEP_PREFIX : "";
   const engine = active;
   const prefix = engine.mode === "deep" ? DEEP_PREFIX : "";
   const temp = Number(window.SOLANCE_SETTINGS.temp);
