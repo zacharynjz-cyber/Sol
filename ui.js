@@ -1170,7 +1170,7 @@ async function onSubmit(event) {
   }, 1000);
 
   try {
-    job = startJob(engine, prompt, limit, temp, onText);
+      job = startJob(engine, prompt, limit, temp, onText, turn);
     trackEngine(job.done);
     if (stopReason) job.stop();
     await Promise.race([
