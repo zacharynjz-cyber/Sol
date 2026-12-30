@@ -1114,8 +1114,7 @@ async function onSubmit(event) {
     return;
   }
 
-  beginTurn(text);
-  await streamReply(prompt, limit);
+  beginTurn(text);  await streamReply(prompt, limit, turn);
 }
 
 // Streams one reply. It ends at the model's end marker, when Stop is pressed, or when a watchdog fires.
