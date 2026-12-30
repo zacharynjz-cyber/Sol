@@ -50,7 +50,7 @@ const WASM_PATHS = {
   "multi-thread/wllama.wasm": `${WLLAMA_BASE}/multi-thread/wllama.wasm`,
 };
 
-const N_CTX = { desktop: 2048, mobile: 1024, lowRam: 512, webgpu: 2048 };
+const N_CTX = { desktop: 2048, mobile: 1024, lowRam: 512, webgpu: 4096 };
 const MEMORY_OPTIONS = { n_batch: 256, cache_type_k: "q8_0", cache_type_v: "q8_0" };
 
 /* ---------- Generation ---------- */
@@ -1030,17 +1030,20 @@ function initRefs() {
 
 /* ---------- Chat page: prompts and reply size ---------- */
 
-// Every request is one ChatML turn. Deep mode opens the reply with a think tag, so the
-// reasoning is written out live. A custom system prompt from Settings replaces the built-in one.
-function buildPrompt(userText, mode, docs) {
+// One turn: the system prompt, the user message, and the opening used by Deep Research on the CPU engine.
+function buildTurn(userText, mode, docs) {
   const custom = window.SOLANCE_SETTINGS.systemPrompt;
   const tone = readTone() === "playful" && !custom ? ` ${TONE_TEXT}` : "";
   const system = (custom || MODELS[mode].prompt) + tone;
   const user = docs ? `Reference Documents:\n${docs}\n\nQuestion: ${userText}` : userText;
   const opening = mode === "deep" ? DEEP_PREFIX : "";
-  return `<|im_start|>system\n${system}<|im_end|>\n<|im_start|>user\n${user}<|im_end|>\n<|im_start|>assistant\n${opening}`;
+  return { system, user, opening };
 }
 
+// The raw ChatML text. Only the CPU engine uses it.
+function toChatML({ system, user, opening }) {
+  return `<|im_start|>system\n${system}<|im_end|>\n<|im_start|>user\n${user}<|im_end|>\n<|im_start|>assistant\n${opening}`;
+}
 const estimateTokens = (text) => Math.ceil(text.length / CHARS_PER_TOKEN);
 
 // The largest reply that still fits after the prompt. Deep Research has its own minimum.
