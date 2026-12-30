@@ -1,8 +1,7 @@
 /* ui.js — Sol
-   One script for three pages, chosen by body[data-page]:
-   "setup" (name, then both models download), "chat" and "settings".
-   Phoenix B (fast) and Ton 2.3 (deep). Each runs on the GPU where the browser allows it,
-   and otherwise on the 4-shard CPU build. No sign-in, no build step, no dependencies. */
+   One file for three pages, chosen by body[data-page]: "setup", "chat" and "settings".
+   Phoenix B (fast) and Ton 2.3 (deep). Each uses WebGPU when the browser allows it,
+   and otherwise the 4-shard CPU build. No sign-in, no build step, no dependencies. */
 
 /* ---------- Models ---------- */
 
@@ -39,7 +38,7 @@ const MODE_ORDER = ["fast", "deep"];
 const WEBGPU_LIB = "Qwen2.5-3B-Instruct-q4f16_1_cs1k-webgpu.wasm";
 const WEBLLM_URL = "https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm/+esm";
 
-// The small fallback for devices that run out of memory.
+// The lighter fallback for devices that run out of memory.
 const LOW_RAM = { name: "Sol 1.1", repo: "Sol-ance/solance-1.5b-v1.1-GGUF", file: "solance-1.5b-v1.1-Q4_K_M.gguf" };
 
 // One version for the JavaScript and the WebAssembly files. They must match.
@@ -51,12 +50,12 @@ const WASM_PATHS = {
   "multi-thread/wllama.wasm": `${WLLAMA_BASE}/multi-thread/wllama.wasm`,
 };
 
-const N_CTX = { desktop: 2048, mobile: 1024, lowRam: 512, webgpu: 4096 };
+const N_CTX = { desktop: 2048, mobile: 1024, lowRam: 512, webgpu: 2048 };
 const MEMORY_OPTIONS = { n_batch: 256, cache_type_k: "q8_0", cache_type_v: "q8_0" };
 
 /* ---------- Generation ---------- */
 
-// Qwen ChatML end-of-turn and end-of-text ids. The text markers cut the reply as well.
+// Qwen ChatML end-of-turn and end-of-text ids. The text markers cut a reply as well.
 const STOP_TOKENS = [151645, 151643];
 const STOP_MARKERS = ["<|im_end|>", "<|im_start|>", "<|endoftext|>"];
 const THINK_OPEN = "<think>";
@@ -67,19 +66,18 @@ const CHARS_PER_TOKEN = 3;
 const MIN_REPLY_TOKENS = 64;
 const MIN_TOKENS = 64;
 const DEEP_MIN_TOKENS = 1024;
-
-const TIMEOUTS = {
-  firstToken: 120000,  // no first word within two minutes
-  stall: 60000,        // silent for a minute mid-reply
-  maxReply: 240000,    // whole reply longer than four minutes
-  stopGrace: 1500,     // time the engine gets to honour a stop before it is reset
-  downloadStall: 60000,
-};
-
 const DEFAULTS = { temp: 0.1, maxTokens: 512 };
 const MAX_SAVED_CHATS = 50;
 
-// Tokens per message. These are the replies' length limits, shown in Settings.
+const TIMEOUTS = {
+  firstToken: 120000, // no first word within two minutes
+  stall: 60000, // silent for a minute part-way through a reply
+  maxReply: 240000, // a whole reply longer than four minutes
+  stopGrace: 1500, // time the engine gets to honour a stop before it is reset
+  downloadStall: 60000,
+};
+
+// Tokens per message. These limit each reply, and they are shown in Settings.
 const LENGTHS = [
   { value: 64, label: "Low", desc: "Short answers. Fastest." },
   { value: 256, label: "Medium", desc: "A paragraph or two." },
@@ -88,7 +86,7 @@ const LENGTHS = [
   { value: 2048, label: "Maximum", desc: "Long-form replies. Slowest." },
 ];
 
-// Creativity, which sets the temperature. Shown in the model menu under the message box.
+// Creativity sets the temperature. It is shown in the menu under the message box.
 const CREATIVITY = [
   { value: 0.1, label: "Low", desc: "Steady and precise." },
   { value: 0.3, label: "Medium", desc: "A little more variety." },
@@ -149,11 +147,13 @@ const HERO_LINES = {
 
 const BLOCKED = new Set([
   "fuck", "fucker", "fucking", "motherfucker", "shit", "shitty", "bullshit", "bitch", "bastard",
-  "asshole", "ass", "dick", "dickhead", "cock", "pussy", "cunt", "whore", "slut", "wanker",
+  "asshole", "stupid", "gay", "les", "retard", "retarded", "lesbian", "rasist", "nigeria", "black","baka", "ass", "dick", "dickhead", "cock", "pussy", "cunt", "whore", "slut", "wanker",
   "piss", "retard", "faggot", "fag", "nigger", "nigga", "chink", "kike", "spic", "tranny",
 ]);
+// Words that start with one of these are blocked too, such as "fuckers" or "niggas".
+const BLOCKED_PREFIXES = ["fuck", "cunt", "nigg", "faggot", "retard"];
 const LEET = { "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s", "!": "i" };
-const NAME_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N}' .-]{1,39}$/u;
+const NAME_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N}'’ .-]{1,39}$/u;
 
 const KEYS = Object.freeze({
   theme: "solance.theme",
@@ -182,6 +182,8 @@ const isMobileOrTablet =
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
 const $ = (id) => document.getElementById(id);
+
+// Every element any page uses. A page only touches the ones it has.
 const el = {
   sidebar: $("sidebar"),
   sidebarToggle: $("sidebar-toggle"),
@@ -234,6 +236,11 @@ const el = {
   systemReset: $("system-reset"),
   clearChats: $("settings-clear-chats"),
   profileDelete: $("profile-delete"),
+  errorDialog: $("error-dialog"),
+  errorTitle: $("error-title"),
+  errorBody: $("error-body"),
+  errorClose: $("error-close"),
+  errorRetry: $("error-retry"),
 };
 
 /* ---------- Small helpers ---------- */
@@ -241,12 +248,14 @@ const el = {
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 const round1 = (n) => Math.round(n * 10) / 10;
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const noop = () => {};
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const nearestOption = (list, value) =>
   list.reduce((best, option) => (Math.abs(option.value - value) < Math.abs(best.value - value) ? option : best));
 const dateLabel = (ts) =>
   new Date(ts).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const messageOf = (err) => err?.message || String(err ?? "Unknown error");
 
 function h(tag, className, text) {
   const node = document.createElement(tag);
@@ -288,9 +297,1769 @@ const ICON = {
   trash: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9.5 7V4.8h5V7M6.5 7l.9 12.2h9.2L17.5 7"/></svg>',
 };
 
+// The settings object read by the prompt code. Its fields are updated in place.
+function readSettings() {
+  const temp = parseFloat(store.get(KEYS.temp));
+  const maxTokens = parseFloat(store.get(KEYS.maxTokens));
+  return {
+    temp: round1(clamp(Number.isFinite(temp) ? temp : DEFAULTS.temp, 0, 1)),
+    maxTokens: Math.round(clamp(Number.isFinite(maxTokens) ? maxTokens : DEFAULTS.maxTokens, MIN_TOKENS, 2048)),
+    systemPrompt: (store.get(KEYS.systemPrompt) ?? "").trim(),
+  };
+}
+window.SOLANCE_SETTINGS = readSettings();
+
+function commit(patch) {
+  Object.assign(window.SOLANCE_SETTINGS, patch);
+  for (const [name, value] of Object.entries(patch)) store.set(KEYS[name], String(value));
+  window.dispatchEvent(new CustomEvent("solance:settings", { detail: { ...window.SOLANCE_SETTINGS } }));
+}
+
+const readTheme = () => (store.get(KEYS.theme) === "dark" ? "dark" : "light");
+const readMode = () => (store.get(KEYS.mode) === "deep" ? "deep" : "fast");
+const readTone = () => (store.get(KEYS.tone) === "playful" ? "playful" : "standard");
+
+function applyTheme(theme, persist = true) {
+  const next = theme === "dark" ? "dark" : "light";
+  html.dataset.theme = next;
+  document.querySelector('meta[name="theme-color"]')
+    ?.setAttribute("content", next === "dark" ? "#0F141C" : "#FFFFFF");
+  document.querySelectorAll('input[name="theme"]').forEach((input) => {
+    input.checked = input.value === next;
+  });
+  if (persist) store.set(KEYS.theme, next);
+}
+
 function paintAvatar(node, profile) {
   node.replaceChildren();
   if (profile?.picture) {
     const img = new Image();
     img.alt = "";
-    img
+    img.onerror = () => paintAvatar(node, { ...profile, picture: "" });
+    img.src = profile.picture;
+    node.append(img);
+    return;
+  }
+  const initials = (profile?.name || "").trim().split(/\s+/).filter(Boolean).slice(0, 2)
+    .map((w) => [...w][0]).join("").toUpperCase();
+  if (initials) node.textContent = initials;
+  else node.innerHTML = ICON.user;
+}
+
+// Downscales a picture to a small square JPEG so localStorage stays small.
+async function squarePhoto(file, size) {
+  const bitmap = await createImageBitmap(file);
+  try {
+    const side = Math.min(bitmap.width, bitmap.height);
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    canvas.getContext("2d").drawImage(
+      bitmap,
+      (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side,
+      0, 0, size, size,
+    );
+    return canvas.toDataURL("image/jpeg", 0.85);
+  } finally {
+    bitmap.close();
+  }
+}
+
+let toastTimer = 0;
+function toast(message) {
+  let node = document.querySelector(".toast");
+  if (!node) {
+    node = h("div", "toast");
+    node.setAttribute("role", "status");
+    document.body.append(node);
+  }
+  node.textContent = message;
+  node.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => node.classList.remove("show"), 2800);
+}
+
+// Two presses: the first arms the button for three seconds, the second runs the action.
+function armButton(btn, action) {
+  if (btn._disarm) {
+    btn._disarm();
+    action();
+    return;
+  }
+  const restore = btn.innerHTML;
+  const timer = setTimeout(() => btn._disarm?.(), 3000);
+  btn.classList.add("armed");
+  btn.textContent = btn.dataset.confirm || "Confirm?";
+  btn._disarm = () => {
+    clearTimeout(timer);
+    btn.classList.remove("armed");
+    btn.innerHTML = restore;
+    btn._disarm = null;
+  };
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* fall back below */ }
+  const area = h("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.append(area);
+  area.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  area.remove();
+  return ok;
+}
+
+/* ---------- Profile and names ---------- */
+
+const readProfile = () => {
+  const profile = store.getJSON(KEYS.profile, null);
+  return profile && typeof profile === "object" ? profile : {};
+};
+const writeProfile = (patch) => store.setJSON(KEYS.profile, { ...readProfile(), ...patch });
+const displayName = () => (readProfile().name || "").trim();
+const firstName = () => displayName().split(" ")[0] || "";
+const hasName = () => Boolean(displayName());
+
+// Lowercases, swaps look-alike digits and symbols, and splits the text into words.
+function wordsOf(text) {
+  return text
+    .toLowerCase()
+    .replace(/[013457@$!]/g, (c) => LEET[c])
+    .replace(/[^a-z]+/g, " ")
+    .split(" ")
+    .filter(Boolean);
+}
+
+// A word is blocked if it is on the list, if it matches once stretched letters are shortened,
+// or if it starts with a blocked stem.
+function isBlockedWord(word) {
+  if (BLOCKED.has(word)) return true;
+  if (BLOCKED.has(word.replace(/(.)\1+/g, "$1"))) return true;
+  return BLOCKED_PREFIXES.some((stem) => word.startsWith(stem));
+}
+
+const containsBlocked = (text) => wordsOf(text).some(isBlockedWord);
+
+// Returns the cleaned name, or the reason it cannot be used.
+function checkName(raw) {
+  const name = raw.trim().replace(/\s+/g, " ");
+  if (!name) return { ok: false, message: "" };
+  if (name.length < 2) return { ok: false, message: "Use at least two characters." };
+  if (!NAME_PATTERN.test(name)) return { ok: false, message: "Use letters, numbers, spaces, apostrophes, dots or dashes." };
+  if (containsBlocked(name)) {
+    return { ok: false, message: "This username is either offensive or inappropriate. Please choose another." };
+  }
+  return { ok: true, name: name.slice(0, 40) };
+}
+
+function renderSidebarProfile() {
+  paintAvatar(el.profileAvatar, readProfile());
+  el.profileLabel.textContent = displayName() || "Account";
+}
+
+/* ---------- Greeting for a new chat ---------- */
+
+const bandFor = (hour) =>
+  hour >= 5 && hour < 12 ? "morning"
+  : hour >= 12 && hour < 17 ? "afternoon"
+  : hour >= 17 && hour < 22 ? "evening"
+  : "night";
+
+// Each new chat opens with a line for the time of day and the model being used.
+function renderHero() {
+  if (!el.heroTitle) return;
+  const band = bandFor(new Date().getHours());
+  el.heroEyebrow.textContent = `${BAND_LABEL[band]} · ${MODELS[currentMode].name}`;
+  el.heroTitle.textContent = pick(HERO_LINES[band][currentMode]).replace("{name}", firstName() || "there");
+  el.heroSub.textContent = MODELS[currentMode].summary;
+}
+
+/* ---------- Status line and error popup ---------- */
+
+let hideStatusTimer = 0;
+
+// The status line under the title. state is one of: hidden, loading, ready, error.
+function setStatus(state, text, pct = 0) {
+  if (!el.status) return;
+  clearTimeout(hideStatusTimer);
+  el.status.dataset.state = state;
+  el.statusText.textContent = text;
+  el.progressBar.style.width = `${clamp(pct, 0, 100)}%`;
+  if (state === "ready") hideStatusTimer = setTimeout(() => setStatus("hidden", ""), 2500);
+}
+
+let errorRetry = null;
+
+// Shows the error popup. With a retry function, the popup offers Try again.
+function showError(title, body, retry) {
+  if (!el.errorDialog) {
+    toast(body);
+    return;
+  }
+  el.errorTitle.textContent = title;
+  el.errorBody.textContent = body;
+  errorRetry = retry ?? null;
+  el.errorRetry.hidden = !retry;
+  if (!el.errorDialog.open) el.errorDialog.showModal();
+}
+
+function wireErrorDialog() {
+  if (!el.errorDialog) return;
+  el.errorClose.addEventListener("click", () => el.errorDialog.close());
+  el.errorRetry.addEventListener("click", () => {
+    const retry = errorRetry;
+    errorRetry = null;
+    el.errorDialog.close();
+    Promise.resolve(retry?.()).catch(noop);
+  });
+}
+
+/* ---------- Shared state ---------- */
+
+const blankChat = () => ({ title: "", messages: [], date: 0 });
+
+let currentMode = "fast";  // the model the user has chosen
+let live = blankChat();     // the conversation being written
+let viewing = null;         // a saved conversation shown read-only, or null
+let replyBusy = false;      // true while a reply is in progress
+let engineBusy = false;     // true until the engine has truly stopped
+let idleWait = Promise.resolve();
+let active = null;          // { mode, kind, handle, nCtx, lowRam, release } for the loaded model
+let loading = null;         // { mode, promise } while a model loads in the background
+let activeHalt = null;      // stops the reply in progress
+let draftTimer = 0;
+let renderFrame = 0;
+let pendingRender = null;
+let prefetching = false;
+let gpuCheck = null;
+let wllamaModule = null;
+
+/* ---------- Chat storage ---------- */
+
+const readChats = () => {
+  const list = store.getJSON(KEYS.chats, []);
+  return Array.isArray(list) ? list : [];
+};
+const writeChats = (list) => store.setJSON(KEYS.chats, list);
+
+// A short title from the first few words of the first message.
+function autoTitle(text) {
+  const words = text.replace(/\s+/g, " ").trim().split(" ").slice(0, 6).join(" ");
+  if (!words) return "New chat";
+  return words.length > 40 ? `${words.slice(0, 39).trimEnd()}…` : words;
+}
+
+const liveTitle = (messages) => live.title || autoTitle(messages.find((m) => m.role === "user")?.text ?? "");
+
+function showTitle(value) {
+  el.chatTitle.value = value;
+  document.title = value ? `${value} · Sol` : "Sol";
+}
+
+function readDraft() {
+  const draft = store.getJSON(KEYS.draft, null);
+  if (!draft || !Array.isArray(draft.messages)) return blankChat();
+  return { title: String(draft.title || ""), messages: draft.messages, date: Number(draft.date) || 0 };
+}
+
+// Reads the conversation from the screen. Each reply keeps its raw text and its note.
+function readTranscript() {
+  return [...el.chatLog.querySelectorAll(".msg-row")]
+    .map((row) => {
+      const bubble = row.querySelector(".msg");
+      return {
+        role: row.classList.contains("user") ? "user" : "assistant",
+        text: bubble._raw ?? "",
+        note: bubble._note ?? "",
+      };
+    })
+    .filter((m) => m.text || m.note);
+}
+
+function saveDraft() {
+  clearTimeout(draftTimer);
+  if (viewing) return;
+  live.messages = readTranscript();
+  if (live.messages.length && !live.date) live.date = Date.now();
+  if (live.messages.length || live.title) store.setJSON(KEYS.draft, live);
+  else store.remove(KEYS.draft);
+}
+
+function scheduleDraftSave() {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(saveDraft, 400);
+}
+
+// Moves the live conversation into Recents. A conversation with no question is dropped.
+function archiveLive() {
+  if (!viewing) live.messages = readTranscript();
+  const firstUser = live.messages.find((m) => m.role === "user");
+  if (firstUser) {
+    const chats = readChats();
+    chats.unshift({
+      id: newId(),
+      title: (live.title || autoTitle(firstUser.text)).slice(0, 60),
+      date: live.date || Date.now(),
+      messages: live.messages,
+    });
+    writeChats(chats.slice(0, MAX_SAVED_CHATS));
+  }
+  live = blankChat();
+  store.remove(KEYS.draft);
+}
+
+/* ---------- Chat page: sidebar and lists ---------- */
+
+function setSidebar(open, { remember = true } = {}) {
+  html.dataset.sidebar = open ? "open" : "closed";
+  el.sidebarToggle?.setAttribute("aria-expanded", String(open));
+  el.menuBtn?.setAttribute("aria-expanded", String(open));
+  if (remember && !mobileMedia.matches) store.set(KEYS.sidebar, open ? "open" : "closed");
+}
+
+function chatItem({ id, title, date, count, isActive, isLive }) {
+  const li = h("li", `chat-item${isActive ? " active" : ""}${isLive ? " live" : ""}`);
+  const open = h("button", "chat-open");
+  open.type = "button";
+  open.dataset.open = id;
+  if (isActive) open.setAttribute("aria-current", "true");
+  const meta = h("small", "chat-meta", isLive ? "Current chat" : `${dateLabel(date)} · ${count} messages`);
+  open.append(h("span", "chat-title", title), meta);
+  li.append(open);
+
+  if (!isLive) {
+    const del = h("button", "chat-del");
+    del.type = "button";
+    del.dataset.del = id;
+    del.title = "Delete chat";
+    del.setAttribute("aria-label", `Delete ${title}`);
+    del.innerHTML = ICON.trash;
+    li.append(del);
+  }
+  return li;
+}
+
+function renderChats() {
+  const chats = readChats();
+  const liveMessages = viewing ? live.messages : readTranscript();
+  el.chatsList.replaceChildren();
+
+  if (liveMessages.length) {
+    el.chatsList.append(chatItem({
+      id: "live",
+      title: liveTitle(liveMessages),
+      count: liveMessages.length,
+      isLive: true,
+      isActive: !viewing,
+    }));
+  }
+  for (const chat of chats) {
+    el.chatsList.append(chatItem({
+      id: chat.id,
+      title: chat.title,
+      date: chat.date,
+      count: chat.messages?.length ?? 0,
+      isActive: viewing?.id === chat.id,
+    }));
+  }
+  if (!el.chatsList.children.length) {
+    el.chatsList.append(h("li", "chat-empty", "Your chats will appear here."));
+  }
+  el.chatsClear.hidden = chats.length === 0;
+}
+
+function renderTranscript(messages) {
+  el.chatLog.replaceChildren(...messages.map((m) => createMessage(m.role, m.text, m.note).row));
+  el.chatLog.scrollTop = el.chatLog.scrollHeight;
+  syncStage();
+}
+
+function finishSwitch() {
+  if (mobileMedia.matches) setSidebar(false);
+  syncComposer();
+  renderChats();
+}
+
+function showLive() {
+  viewing = null;
+  el.chatTitle.readOnly = false;
+  showTitle(live.title);
+  renderTranscript(live.messages);
+  finishSwitch();
+}
+
+function showSaved(chat) {
+  viewing = chat;
+  el.chatTitle.readOnly = true;
+  showTitle(chat.title || "");
+  renderTranscript(chat.messages);
+  finishSwitch();
+}
+
+function openChat(id) {
+  if (replyBusy) return toast("Wait for the reply to finish");
+  if (id === "live") {
+    if (viewing) showLive();
+    return;
+  }
+  const chat = readChats().find((c) => c.id === id);
+  if (!chat) return;
+  if (!viewing) saveDraft();
+  showSaved(chat);
+}
+
+function startNewChat({ keepInput = false } = {}) {
+  if (replyBusy) return toast("Wait for the reply to finish");
+  archiveLive();
+  viewing = null;
+  el.chatTitle.readOnly = false;
+  showTitle("");
+  renderTranscript([]);
+  renderHero();
+  if (!keepInput) {
+    el.userInput.value = "";
+    autoGrow();
+  }
+  if (mobileMedia.matches) setSidebar(false);
+  syncComposer();
+  renderChats();
+}
+
+function deleteChat(id) {
+  writeChats(readChats().filter((c) => c.id !== id));
+  if (viewing?.id === id) showLive();
+  else renderChats();
+}
+
+function clearAllChats() {
+  writeChats([]);
+  if (viewing) showLive();
+  else renderChats();
+}
+
+/* ---------- Chat page: messages ---------- */
+
+const CODE_BLOCK = /(```[\s\S]*?```)/g;
+const INLINE_CODE = /(`[^`\n]+`)/g;
+const CITATION = /(\[Doc \d+\])/g;
+
+// Builds DOM nodes only, never innerHTML, so model output cannot inject markup.
+function renderMessageText(node, text, isAssistant) {
+  node.replaceChildren();
+  if (!isAssistant) {
+    node.textContent = text;
+    return;
+  }
+  for (const block of text.split(CODE_BLOCK)) {
+    if (!block) continue;
+    if (block.length >= 6 && block.startsWith("```") && block.endsWith("```")) {
+      const pre = h("pre");
+      pre.append(h("code", null, block.slice(3, -3).replace(/^[\w+.-]{0,20}\n/, "").replace(/\n$/, "")));
+      node.append(pre);
+      continue;
+    }
+    for (const span of block.split(INLINE_CODE)) {
+      if (!span) continue;
+      if (span.length > 2 && span[0] === "`" && span.endsWith("`")) {
+        node.append(h("code", null, span.slice(1, -1)));
+        continue;
+      }
+      for (const part of span.split(CITATION)) {
+        if (!part) continue;
+        if (/^\[Doc \d+\]$/.test(part)) node.append(h("span", "cite", part));
+        else node.append(document.createTextNode(part));
+      }
+    }
+  }
+}
+
+// Removes chat markers. Also hides a marker that is still arriving at the end of the text.
+function cleanModelText(raw) {
+  let text = String(raw ?? "");
+  for (const marker of STOP_MARKERS) text = text.split(marker).join("");
+  return text.replace(/<\|[^|>\n]*$/, "");
+}
+
+// The position of the earliest stop marker, or -1.
+function firstMarker(text) {
+  let best = -1;
+  for (const marker of STOP_MARKERS) {
+    const at = text.indexOf(marker);
+    if (at !== -1 && (best === -1 || at < best)) best = at;
+  }
+  return best;
+}
+
+// Fast mode never shows reasoning. Any stray think block is removed.
+const removeThinkBlocks = (text) => text.replace(/<think>[\s\S]*?(?:<\/think>|$)/g, "");
+
+// Splits raw model output into reasoning and answer. Works while the reply is still streaming.
+function splitThink(raw) {
+  const text = cleanModelText(raw);
+  const open = text.indexOf(THINK_OPEN);
+  if (open === -1) return { hasThink: false, thinking: false, think: "", answer: text.trim() };
+
+  const before = text.slice(0, open);
+  const start = open + THINK_OPEN.length;
+  const close = text.indexOf(THINK_CLOSE, start);
+  if (close === -1) {
+    return { hasThink: true, thinking: true, think: text.slice(start).trim(), answer: before.trim() };
+  }
+  return {
+    hasThink: true,
+    thinking: false,
+    think: text.slice(start, close).trim(),
+    answer: (before + text.slice(close + THINK_CLOSE.length)).trim(),
+  };
+}
+
+// Shows an assistant reply. Reasoning sits in a drawer that is open while it streams and closes
+// when the answer starts. The note is the grey line that explains a stop or a failure.
+function renderAssistant(bubble, raw, note = "") {
+  bubble._raw = raw;
+  bubble._note = note;
+  const parts = splitThink(raw);
+
+  let drawer = bubble.querySelector(":scope > details.think");
+  if (parts.hasThink && !drawer) {
+    drawer = h("details", "think");
+    drawer.append(h("summary"), h("div", "think-body"));
+    drawer.dataset.thinking = "true";
+    drawer.open = true;
+    bubble.prepend(drawer);
+  }
+  if (drawer) {
+    const wasThinking = drawer.dataset.thinking === "true";
+    drawer.dataset.thinking = String(parts.thinking);
+    drawer.querySelector("summary").textContent = parts.thinking ? "Thinking…" : "Reasoning";
+    drawer.querySelector(".think-body").textContent = parts.think;
+    if (wasThinking && !parts.thinking) drawer.open = false;
+  }
+
+  let answer = bubble.querySelector(":scope > .answer");
+  if (!answer) {
+    answer = h("div", "answer");
+    bubble.append(answer);
+  }
+  renderMessageText(answer, parts.answer, true);
+
+  let noteNode = bubble.querySelector(":scope > .note");
+  if (note) {
+    if (!noteNode) {
+      noteNode = h("div", "note");
+      bubble.append(noteNode);
+    }
+    noteNode.textContent = note;
+  } else if (noteNode) {
+    noteNode.remove();
+  }
+}
+
+// Copy takes only the answer, or the note when there is no answer.
+function copyableText(bubble) {
+  if (!bubble.classList.contains("assistant")) return bubble._raw ?? "";
+  return splitThink(bubble._raw ?? "").answer || bubble._note || "";
+}
+
+// The text kept for a finished reply. An unfinished reasoning block is closed, and an empty one is dropped.
+function finishRaw(raw, prefix) {
+  if (raw === prefix) return "";
+  let text = cleanModelText(raw);
+  if (splitThink(text).thinking) text += THINK_CLOSE;
+  return text;
+}
+
+function copyButton(bubble) {
+  const btn = h("button", "copy-btn");
+  btn.type = "button";
+  btn.setAttribute("aria-label", "Copy message");
+  btn.innerHTML = `${ICON.copy}<span class="copy-label">Copy</span>`;
+
+  let timer = 0;
+  btn.addEventListener("click", async () => {
+    const ok = await copyText(copyableText(bubble));
+    if (!ok) {
+      toast("Couldn’t copy. Select the text instead.");
+      return;
+    }
+    const label = btn.querySelector(".copy-label");
+    btn.classList.add("copied");
+    label.textContent = "Copied";
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      btn.classList.remove("copied");
+      label.textContent = "Copy";
+    }, 1600);
+  });
+  return btn;
+}
+
+function createMessage(role, text = "", note = "") {
+  const row = h("div", `msg-row ${role}`);
+  const bubble = h("div", `msg ${role}`);
+  if (role === "assistant") {
+    renderAssistant(bubble, text, note);
+  } else {
+    bubble._raw = text;
+    bubble._note = "";
+    bubble.textContent = text;
+  }
+  const actions = h("div", "msg-actions");
+  actions.append(copyButton(bubble));
+  row.append(bubble, actions);
+  return { row, bubble };
+}
+
+function addMessage(role, text = "", note = "") {
+  const message = createMessage(role, text, note);
+  el.chatLog.append(message.row);
+  syncStage();
+  return message;
+}
+
+const distanceFromBottom = () =>
+  el.chatLog.scrollHeight - el.chatLog.scrollTop - el.chatLog.clientHeight;
+
+function scrollToLatest(smooth) {
+  el.chatLog.scrollTo({ top: el.chatLog.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+}
+
+function updateScrollButton() {
+  el.scrollBtn.classList.toggle("show", el.chatLog.children.length > 0 && distanceFromBottom() > 160);
+}
+
+function syncStage() {
+  el.stage.dataset.state = el.chatLog.children.length ? "chat" : "empty";
+  updateScrollButton();
+}
+
+// Keeps the view pinned to the newest text, unless the reader has scrolled up.
+function updateBubble(bubble, raw) {
+  const pinned = distanceFromBottom() < 90;
+  renderAssistant(bubble, raw, bubble._note ?? "");
+  if (pinned) el.chatLog.scrollTop = el.chatLog.scrollHeight;
+  updateScrollButton();
+}
+
+// Redraws at most once per frame while a reply streams. Redrawing on every token is slow on phones.
+function queueRender(bubble, raw) {
+  pendingRender = { bubble, raw };
+  if (!renderFrame) renderFrame = requestAnimationFrame(flushRender);
+}
+
+function flushRender() {
+  renderFrame = 0;
+  const job = pendingRender;
+  pendingRender = null;
+  if (job) updateBubble(job.bubble, job.raw);
+}
+
+function cancelQueuedRender() {
+  if (renderFrame) cancelAnimationFrame(renderFrame);
+  renderFrame = 0;
+  pendingRender = null;
+}
+
+/* ---------- Chat page: composer ---------- */
+
+function autoGrow() {
+  const box = el.userInput;
+  box.style.height = "auto";
+  const cs = getComputedStyle(box);
+  const line = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.5;
+  const max = line * 5 + parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+  box.style.height = `${Math.min(box.scrollHeight, max)}px`;
+  box.style.overflowY = box.scrollHeight > max ? "auto" : "hidden";
+}
+
+// Shows Send or Stop, and keeps the share button in step with the conversation.
+function syncComposer() {
+  el.sendBtn.hidden = replyBusy;
+  el.stopBtn.hidden = !replyBusy;
+  el.sendBtn.disabled = !el.userInput.value.trim();
+  el.composerBox.classList.toggle("is-busy", replyBusy);
+  el.userInput.placeholder = viewing ? "Send a message to start a new chat" : "Ask Sol anything…";
+  const hasMessages = viewing ? viewing.messages.length > 0 : el.chatLog.children.length > 0;
+  el.shareBtn.disabled = !hasMessages;
+}
+
+function submit() {
+  if (typeof el.chatForm.requestSubmit === "function") el.chatForm.requestSubmit();
+  else el.chatForm.dispatchEvent(new Event("submit", { cancelable: true }));
+}
+
+/* ---------- Chat page: reference documents ---------- */
+
+// The reference text in the trained format. Numbering the user wrote is kept exactly as typed.
+function referenceBlock() {
+  const docs = el.refsInput.value.trim();
+  if (!docs) return "";
+  return /\[Doc \d+\]/.test(docs) ? docs : `[Doc 1] ${docs}`;
+}
+
+function syncRefs() {
+  const count = el.refsInput.value.trim().length;
+  el.refsCount.textContent = count ? `${count.toLocaleString()} characters` : "Off";
+}
+
+function initRefs() {
+  el.refsInput.value = store.get(KEYS.refDocs) ?? "";
+  syncRefs();
+  el.refsInput.addEventListener("input", () => {
+    const value = el.refsInput.value;
+    if (value) store.set(KEYS.refDocs, value);
+    else store.remove(KEYS.refDocs);
+    syncRefs();
+  });
+  el.refsClear.addEventListener("click", () => {
+    el.refsInput.value = "";
+    store.remove(KEYS.refDocs);
+    syncRefs();
+    el.refsInput.focus();
+  });
+}
+
+/* ---------- Chat page: prompts and reply size ---------- */
+
+// Every request is one ChatML turn. Deep mode opens the reply with a think tag, so the
+// reasoning is written out live. A custom system prompt from Settings replaces the built-in one.
+function buildPrompt(userText, mode, docs) {
+  const custom = window.SOLANCE_SETTINGS.systemPrompt;
+  const tone = readTone() === "playful" && !custom ? ` ${TONE_TEXT}` : "";
+  const system = (custom || MODELS[mode].prompt) + tone;
+  const user = docs ? `Reference Documents:\n${docs}\n\nQuestion: ${userText}` : userText;
+  const opening = mode === "deep" ? DEEP_PREFIX : "";
+  return `<|im_start|>system\n${system}<|im_end|>\n<|im_start|>user\n${user}<|im_end|>\n<|im_start|>assistant\n${opening}`;
+}
+
+const estimateTokens = (text) => Math.ceil(text.length / CHARS_PER_TOKEN);
+
+// The largest reply that still fits after the prompt. Deep Research has its own minimum.
+function replyLimit(prompt, engine) {
+  const wanted = Number(window.SOLANCE_SETTINGS.maxTokens) || DEFAULTS.maxTokens;
+  const asked = engine.mode === "deep" ? Math.max(wanted, DEEP_MIN_TOKENS) : wanted;
+  return Math.min(asked, engine.nCtx - estimateTokens(prompt) - 16);
+}
+
+/* ---------- Chat page: sending ---------- */
+
+// Starts a turn: opens a new chat if a saved one is on screen, then shows the question.
+function beginTurn(text) {
+  if (viewing) startNewChat({ keepInput: true });
+  if (!live.title) {
+    live.title = autoTitle(text);
+    showTitle(live.title);
+  }
+  el.userInput.value = "";
+  autoGrow();
+  addMessage("user", text);
+  syncComposer();
+}
+
+function finishTurn() {
+  saveDraft();
+  renderChats();
+  syncComposer();
+  updateScrollButton();
+}
+
+async function onSubmit(event) {
+  event.preventDefault();
+  const text = el.userInput.value.trim();
+  if (!text || replyBusy) return;
+
+  // Blocked words are answered with a grey note and never reach the model.
+  if (containsBlocked(text)) {
+    beginTurn(text);
+    addMessage("assistant", "", BLOCKED_REPLY);
+    finishTurn();
+    scrollToLatest(false);
+    return;
+  }
+
+  // Questions about Sol show the answer straight away.
+  if (SOL_QUESTION.test(text)) {
+    beginTurn(text);
+    addMessage("assistant", SOL_ANSWER);
+    finishTurn();
+    scrollToLatest(false);
+    return;
+  }
+
+  // A reply that has just been stopped may still be clearing. Wait for it, up to the grace time.
+  if (engineBusy) await waitForEngine();
+
+  if (!active || active.mode !== currentMode) {
+    toast(`${MODELS[currentMode].name} is loading. Send your message again when it’s ready.`);
+    ensureModel(currentMode);
+    return;
+  }
+
+  const prompt = buildPrompt(text, active.mode, referenceBlock());
+  const limit = replyLimit(prompt, active);
+  if (limit < MIN_REPLY_TOKENS) {
+    toast("These reference documents are too long for this device. Shorten them or clear them.");
+    return;
+  }
+
+  beginTurn(text);
+  await streamReply(prompt, limit);
+}
+
+// Streams one reply. It ends at the model's end marker, when Stop is pressed, or when a watchdog fires.
+async function streamReply(prompt, limit) {
+  const engine = active;
+  const prefix = engine.mode === "deep" ? DEEP_PREFIX : "";
+  const temp = Number(window.SOLANCE_SETTINGS.temp);
+  const { row, bubble } = addMessage("assistant", "");
+  row.classList.add("streaming");
+  replyBusy = true;
+  syncComposer();
+  scrollToLatest(false);
+
+  let latest = prefix;
+  let stopReason = null; // "user" | "marker" | "stalled" | "slow"
+  let failure = null;
+  let closed = false;
+  let job = null;
+  let tokens = 0;
+  let firstAt = 0;
+  const started = performance.now();
+  let lastAt = started;
+
+  let releaseStop;
+  const stopped = new Promise((resolve) => { releaseStop = resolve; });
+  const halt = (reason) => {
+    if (stopReason || closed) return;
+    stopReason = reason;
+    job?.stop();
+    releaseStop();
+  };
+  activeHalt = halt;
+
+  const onText = (generated) => {
+    if (closed || stopReason) return;
+    const now = performance.now();
+    if (!firstAt) firstAt = now;
+    lastAt = now;
+    tokens += 1;
+    const full = prefix + generated;
+    const cut = firstMarker(full);
+    const kept = cut === -1 ? full : full.slice(0, cut);
+    latest = engine.mode === "fast" ? removeThinkBlocks(kept) : kept;
+    queueRender(bubble, latest);
+    if (cut !== -1) halt("marker");
+  };
+
+  const watchdog = setInterval(() => {
+    const now = performance.now();
+    if (!firstAt && now - started > TIMEOUTS.firstToken) halt("stalled");
+    else if (firstAt && now - lastAt > TIMEOUTS.stall) halt("stalled");
+    else if (now - started > TIMEOUTS.maxReply) halt("slow");
+  }, 1000);
+
+  try {
+    job = startJob(engine, prompt, limit, temp, onText);
+    trackEngine(job.done);
+    if (stopReason) job.stop();
+    await Promise.race([
+      job.done.then(noop, (err) => { if (!stopReason) failure = err; }),
+      stopped,
+    ]);
+  } catch (err) {
+    if (!stopReason) failure = err;
+  } finally {
+    closed = true;
+    clearInterval(watchdog);
+    cancelQueuedRender();
+    activeHalt = null;
+    row.classList.remove("streaming");
+
+    const seconds = (performance.now() - started) / 1000;
+    const decode = firstAt ? (performance.now() - firstAt) / 1000 : 0;
+    const rate = decode > 0 ? (tokens / decode).toFixed(1) : "0";
+    const wait = firstAt ? ((firstAt - started) / 1000).toFixed(1) : "none";
+    console.info(`[Sol] ${MODELS[engine.mode].name}: ${tokens} tokens in ${seconds.toFixed(1)} s, ${rate} tokens/s, first word after ${wait} s. Stop: ${stopReason ?? "finished"}.`);
+
+    const raw = finishRaw(latest, prefix);
+    const parts = splitThink(raw);
+    renderAssistant(bubble, raw, replyNote(stopReason, failure, parts));
+    replyBusy = false;
+    finishTurn();
+  }
+}
+
+// The grey note at the end of a reply. Empty when the reply finished cleanly.
+function replyNote(stopReason, failure, parts) {
+  if (stopReason === "user") return "This response has been stopped.";
+  if (stopReason === "stalled") return "Sol stopped responding. Try again, or lower Tokens per message in Settings.";
+  if (stopReason === "slow") return "This reply took longer than four minutes, so it was stopped. Try a lower Tokens per message in Settings.";
+  if (failure) return `Sol couldn’t finish that reply. ${messageOf(failure)}`;
+  if (parts.answer) return "";
+  if (parts.hasThink) return "The reasoning ran out before an answer was written. Try a higher Tokens per message in Settings.";
+  return "No reply was produced. Try rephrasing.";
+}
+
+// Starts generation on whichever engine is loaded. Both return a promise and a stop function.
+function startJob(engine, prompt, limit, temp, onText) {
+  if (engine.kind === "webgpu") {
+    const llm = engine.handle;
+    let stopped = false;
+    const done = (async () => {
+      const stream = await llm.completions.create({
+        prompt,
+        stream: true,
+        max_tokens: limit,
+        temperature: temp,
+        top_p: 0.9,
+        frequency_penalty: 0.08,
+        stop: STOP_MARKERS,
+      });
+      let text = "";
+      for await (const chunk of stream) {
+        if (stopped) break;
+        text += chunk.choices?.[0]?.text ?? "";
+        onText(text);
+      }
+    })();
+    return {
+      done,
+      stop: () => {
+        stopped = true;
+        llm.interruptGenerate?.();
+      },
+    };
+  }
+
+  const controller = new AbortController();
+  const done = engine.handle.createCompletion(prompt, {
+    nPredict: limit,
+    sampling: { temp, top_p: 0.9, penalty_repeat: 1.08 },
+    stopTokens: STOP_TOKENS,
+    abortSignal: controller.signal,
+    onNewToken: (_token, _piece, currentText) => onText(currentText),
+  });
+  return { done, stop: () => controller.abort() };
+}
+
+/* ---------- Chat page: the model and creativity menu ---------- */
+
+function renderPicker() {
+  if (!el.pickerLabel) return;
+  const level = nearestOption(CREATIVITY, window.SOLANCE_SETTINGS.temp);
+  el.pickerLabel.textContent = `${MODELS[currentMode].name} · ${level.label}`;
+  el.pickerMenu.querySelectorAll(".menu-item").forEach((item) => {
+    const { group, value } = item.dataset;
+    let on = false;
+    if (group === "model") on = value === currentMode;
+    else if (group === "temp") on = Number(value) === level.value;
+    else on = value === readTone();
+    item.setAttribute("aria-checked", String(on));
+  });
+}
+
+function buildPickerMenu() {
+  const groups = [
+    { head: "Model", items: MODE_ORDER.map((m) => ({ group: "model", value: m, label: MODELS[m].name, desc: MODELS[m].summary })) },
+    { head: "Creativity", items: CREATIVITY.map((c) => ({ group: "temp", value: String(c.value), label: c.label, desc: c.desc })) },
+    { head: "Tone", items: TONES.map((t) => ({ group: "tone", value: t.value, label: t.label, desc: t.desc })) },
+  ];
+  const nodes = [];
+  for (const group of groups) {
+    nodes.push(h("div", "menu-head", group.head));
+    for (const item of group.items) nodes.push(menuItem(item));
+  }
+  el.pickerMenu.replaceChildren(...nodes);
+}
+
+function menuItem({ group, value, label, desc }) {
+  const btn = h("button", "menu-item");
+  btn.type = "button";
+  btn.setAttribute("role", "menuitemradio");
+  btn.dataset.group = group;
+  btn.dataset.value = value;
+
+  const text = h("span", "mi-text");
+  text.append(h("span", "mi-title", label), h("span", "mi-desc", desc));
+  const check = h("span", "mi-check");
+  check.innerHTML = ICON.tick;
+  btn.append(text, check);
+
+  btn.addEventListener("click", () => {
+    closeMenus();
+    if (group === "model") switchModel(value);
+    else if (group === "temp") setTemp(Number(value));
+    else setTone(value);
+  });
+  return btn;
+}
+
+function closeMenus() {
+  el.pickerMenu.hidden = true;
+  el.pickerBtn.setAttribute("aria-expanded", "false");
+}
+
+function togglePicker() {
+  const opening = el.pickerMenu.hidden;
+  closeMenus();
+  if (opening) {
+    el.pickerMenu.hidden = false;
+    el.pickerBtn.setAttribute("aria-expanded", "true");
+  }
+}
+
+function setTemp(value) {
+  commit({ temp: round1(clamp(Number(value), 0, 1)) });
+  renderPicker();
+}
+
+function setTone(value) {
+  store.set(KEYS.tone, value === "playful" ? "playful" : "standard");
+  renderPicker();
+}
+
+// Changing model stops the loaded engine, then loads the chosen model in the background.
+async function switchModel(mode) {
+  if (mode === currentMode) return;
+  if (replyBusy) return toast("Wait for the reply to finish");
+  currentMode = mode;
+  store.set(KEYS.mode, mode);
+  renderPicker();
+  renderHero();
+  await waitForEngine();
+  await releaseActive();
+  ensureModel(mode);
+}
+
+/* ---------- Chat page: voice dictation ---------- */
+
+let recognizer = null;
+let listening = false;
+
+function setMic(on) {
+  listening = on;
+  el.micBtn.classList.toggle("is-listening", on);
+  el.micBtn.setAttribute("aria-pressed", String(on));
+}
+
+// The microphone button stays hidden on browsers without speech recognition.
+function initDictation() {
+  const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Speech) return;
+  el.micBtn.hidden = false;
+  recognizer = new Speech();
+  recognizer.continuous = true;
+  recognizer.interimResults = true;
+  recognizer.lang = navigator.language || "en-US";
+
+  let base = "";
+  recognizer.onstart = () => {
+    base = el.userInput.value ? `${el.userInput.value.trimEnd()} ` : "";
+    setMic(true);
+  };
+  recognizer.onresult = (event) => {
+    let spoken = "";
+    for (let i = 0; i < event.results.length; i += 1) spoken += event.results[i][0].transcript;
+    el.userInput.value = `${base}${spoken}`;
+    autoGrow();
+    syncComposer();
+  };
+  recognizer.onerror = (event) => {
+    setMic(false);
+    if (event.error === "not-allowed") toast("Allow microphone access to dictate.");
+  };
+  recognizer.onend = () => setMic(false);
+
+  el.micBtn.addEventListener("click", () => {
+    if (listening) {
+      recognizer.stop();
+      return;
+    }
+    try { recognizer.start(); } catch { /* already starting */ }
+  });
+}
+
+/* ---------- Chat page: share ---------- */
+
+async function shareChat() {
+  const messages = viewing ? viewing.messages : readTranscript();
+  if (!messages.length) return toast("Nothing to share yet");
+
+  const you = displayName() || "You";
+  const text = messages
+    .map((m) => {
+      const body = m.role === "user" ? m.text : (splitThink(m.text).answer || m.note || "");
+      return `${m.role === "user" ? you : "Sol"}: ${body}`;
+    })
+    .join("\n\n");
+  const title = el.chatTitle.value.trim() || "Sol conversation";
+
+  if (navigator.share) {
+    try {
+      await navigator.share({ title, text });
+      return;
+    } catch (err) {
+      if (err?.name === "AbortError") return;
+    }
+  }
+  const ok = await copyText(text);
+  toast(ok ? "Conversation copied" : "Couldn’t share. Select the text instead.");
+}
+
+/* ---------- Engines: WebGPU first, the 4-shard CPU build as the fallback ---------- */
+
+// The browser's WebGPU is checked once. A missing adapter means the CPU build is used.
+function webgpuAvailable() {
+  if (!gpuCheck) {
+    gpuCheck = (async () => {
+      if (!("gpu" in navigator)) return false;
+      try { return Boolean(await navigator.gpu.requestAdapter()); } catch { return false; }
+    })();
+  }
+  return gpuCheck;
+}
+
+class EngineError extends Error {
+  constructor(stage, message, cause) {
+    super(message, cause ? { cause } : undefined);
+    this.name = "EngineError";
+    this.stage = stage;
+  }
+}
+
+// True when the failure came from the device running out of memory.
+function isMemoryFailure(err) {
+  const root = err?.cause ?? err;
+  if (root instanceof RangeError) return true;
+  return MEMORY_ERROR.test(String(root?.message ?? root ?? ""));
+}
+
+// The message shown to the user for a failed load.
+function loadErrorText(err) {
+  if (!navigator.onLine) return OFFLINE_MESSAGE;
+  const hint = isMemoryFailure(err) ? MEMORY_HINT : (ENGINE_HINTS[err?.stage] ?? "");
+  return `${messageOf(err)} ${hint}`.trim();
+}
+
+async function createWebGPU(mode, onProgress) {
+  const { id, repo } = MODELS[mode].webgpu;
+  const webllm = await import(WEBLLM_URL);
+  const llm = await webllm.CreateMLCEngine(id, {
+    appConfig: {
+      model_list: [{
+        model: `https://huggingface.co/${repo}`,
+        model_id: id,
+        model_lib: hfFile(repo, WEBGPU_LIB),
+        overrides: { context_window_size: N_CTX.webgpu },
+      }],
+    },
+    initProgressCallback: (report) => {
+      onProgress({ pct: Math.round((report.progress ?? 0) * 100) });
+    },
+  });
+  return {
+    kind: "webgpu",
+    handle: llm,
+    nCtx: N_CTX.webgpu,
+    lowRam: false,
+    release: () => llm.unload(),
+  };
+}
+
+async function importWllama() {
+  if (!wllamaModule) {
+    try {
+      wllamaModule = await import(WLLAMA_MODULE_URL);
+    } catch (err) {
+      throw new EngineError("import", "The engine script didn’t load.", err);
+    }
+  }
+  if (typeof wllamaModule.Wllama !== "function") {
+    throw new EngineError("import", "The engine script loaded but doesn’t export Wllama. Check WLLAMA_VERSION in ui.js.");
+  }
+  return wllamaModule.Wllama;
+}
+
+const cpuThreads = () => (window.crossOriginIsolated === true ? Math.min(4, navigator.hardwareConcurrency || 4) : 1);
+
+// Returns a description of the problem, or null when the link looks right.
+function checkModelUrl(url, label) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return `${label} isn’t a valid web address.`;
+  }
+  if (parsed.protocol !== "https:") return `${label} must start with https://.`;
+  if (parsed.pathname.includes("/blob/")) return `${label} uses /blob/, the web page. It should use /resolve/ to point at the file.`;
+  if (!parsed.pathname.includes("/resolve/")) return `${label} should point at a file with /resolve/main/.`;
+  if (!/\.gguf$/i.test(parsed.pathname)) return `${label} must end in a .gguf file name.`;
+  return null;
+}
+
+// Confirms each file exists before loading. Only a clear "not found" or "forbidden" stops here.
+async function probeFiles(urls) {
+  await Promise.all(urls.map(async (url) => {
+    let res;
+    try {
+      res = await fetch(url, { method: "HEAD" });
+    } catch {
+      if (!navigator.onLine) throw new EngineError("check", OFFLINE_MESSAGE);
+      return;
+    }
+    if ([401, 403, 404].includes(res.status)) {
+      throw new EngineError(
+        "check",
+        `A model file returned ${res.status}. Check its name in the Hugging Face repository, and make sure the repository is public.`,
+      );
+    }
+  }));
+}
+
+// exit() only runs on an engine that started. Errors are logged, never thrown.
+async function safeExit(engine) {
+  try {
+    await engine?.exit?.();
+  } catch (err) {
+    console.warn("[Sol] exit() failed. Ignored.", err);
+  }
+}
+
+// Removes cached copies of the named model files, so a failed attempt leaves no large partial files.
+async function clearPartialFiles(urls) {
+  const names = urls
+    .map((url) => decodeURIComponent(new URL(url).pathname.split("/").pop() || ""))
+    .filter(Boolean);
+  if (!names.length) return;
+
+  try {
+    if (typeof caches !== "undefined") {
+      for (const key of await caches.keys()) {
+        const cache = await caches.open(key);
+        for (const request of await cache.keys()) {
+          if (names.some((name) => request.url.includes(name))) await cache.delete(request);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("[Sol] Couldn’t clear the cached copy.", err);
+  }
+
+  try {
+    const root = await navigator.storage?.getDirectory?.();
+    if (root) {
+      const stale = [];
+      for await (const entry of root.values()) {
+        if (names.some((name) => entry.name.includes(name))) stale.push(entry.name);
+      }
+      for (const name of stale) await root.removeEntry(name, { recursive: true });
+    }
+  } catch (err) {
+    console.warn("[Sol] Couldn’t clear the private file copy.", err);
+  }
+}
+
+// One CPU load attempt. It retries on one thread if the multi-thread build fails.
+async function cpuAttempt(attempt, threads, onProgress) {
+  const Wllama = await importWllama();
+  const engine = new Wllama(WASM_PATHS);
+  try {
+    await engine.loadModelFromUrl(attempt.source, {
+      n_ctx: attempt.nCtx,
+      n_threads: threads,
+      ...MEMORY_OPTIONS,
+      progressCallback: ({ loaded, total }) => {
+        onProgress({ pct: total ? Math.round((loaded / total) * 100) : 0 });
+      },
+    });
+    return engine;
+  } catch (err) {
+    await safeExit(engine);
+    if (threads > 1 && THREAD_ERROR.test(messageOf(err))) {
+      console.warn("[Sol] Multi-thread load failed. Retrying on one thread.", err);
+      return cpuAttempt(attempt, 1, onProgress);
+    }
+    throw new EngineError("load", messageOf(err), err);
+  }
+}
+
+async function loadCpu(mode, onProgress) {
+  const cpu = MODELS[mode].cpu;
+  const urls = isMobileOrTablet
+    ? cpu.shards.map((file) => hfFile(cpu.repo, file))
+    : [hfFile(cpu.repo, cpu.desktop)];
+  const lowUrl = hfFile(LOW_RAM.repo, LOW_RAM.file);
+
+  const primary = {
+    label: MODELS[mode].name,
+    urls,
+    source: isMobileOrTablet ? urls : urls[0],
+    nCtx: isMobileOrTablet ? N_CTX.mobile : N_CTX.desktop,
+    lowRam: false,
+  };
+  const fallback = { label: LOW_RAM.name, urls: [lowUrl], source: lowUrl, nCtx: N_CTX.lowRam, lowRam: true };
+  const plan = store.get(lowRamKey(mode)) === "1" ? [fallback] : [primary, fallback];
+
+  let lastError = null;
+  for (const attempt of plan) {
+    for (const url of attempt.urls) {
+      const problem = checkModelUrl(url, attempt.label);
+      if (problem) throw new EngineError("check", problem);
+    }
+    await probeFiles(attempt.urls);
+
+    try {
+      const handle = await cpuAttempt(attempt, cpuThreads(), onProgress);
+      if (attempt.lowRam) store.set(lowRamKey(mode), "1");
+      return {
+        kind: "cpu",
+        handle,
+        nCtx: attempt.nCtx,
+        lowRam: attempt.lowRam,
+        release: () => safeExit(handle),
+      };
+    } catch (err) {
+      if (!isMemoryFailure(err)) throw err;
+      lastError = err;
+      await clearPartialFiles(attempt.urls);
+      console.warn(`[Sol] ${attempt.label} ran out of memory. Trying the next option.`, err);
+    }
+  }
+  throw lastError ?? new EngineError("load", "No model could be loaded.");
+}
+
+// Creates an engine for a mode and marks it as downloaded. The engine is not kept by this function.
+async function createEngine(mode, onProgress) {
+  if (await webgpuAvailable()) {
+    try {
+      const engine = await createWebGPU(mode, onProgress);
+      store.set(readyKey(mode), "1");
+      return engine;
+    } catch (err) {
+      console.warn("[Sol] WebGPU could not start. Using the CPU model instead.", err);
+    }
+  }
+  const engine = await loadCpu(mode, onProgress);
+  store.set(readyKey(mode), "1");
+  return engine;
+}
+
+// Makes a mode the loaded model. The previous model is released first, to save memory.
+async function activate(mode, onProgress) {
+  if (active?.mode === mode) return active;
+  await waitForEngine();
+  await releaseActive();
+  const engine = await createEngine(mode, onProgress);
+  if (currentMode !== mode) {
+    // The user chose another model while this one was loading.
+    try { await engine.release(); } catch { /* ignore */ }
+    return null;
+  }
+  active = { mode, ...engine };
+  return active;
+}
+
+async function releaseActive() {
+  const old = active;
+  active = null;
+  if (!old) return;
+  try {
+    await old.release();
+  } catch (err) {
+    console.warn("[Sol] Releasing the model failed. Ignored.", err);
+  }
+}
+
+// Tracks an engine's generation until it truly stops, so a new reply never starts too early.
+function trackEngine(done) {
+  engineBusy = true;
+  idleWait = Promise.resolve(done).then(noop, noop).then(() => {
+    engineBusy = false;
+  });
+}
+
+// Waits for a stopped engine to finish. If it does not stop within the grace time, it is reset.
+async function waitForEngine() {
+  if (!engineBusy) return;
+  const stuck = await Promise.race([
+    idleWait.then(() => false),
+    delay(TIMEOUTS.stopGrace).then(() => true),
+  ]);
+  if (stuck) {
+    console.warn("[Sol] The engine did not stop in time, so it is being reset.");
+    engineBusy = false;
+    await releaseActive();
+  }
+}
+
+/* ---------- Background loading ---------- */
+
+// Loads a mode's model, or joins a load that is already running for it. Never throws.
+function ensureModel(mode) {
+  if (active?.mode === mode) return Promise.resolve(active);
+  if (loading?.mode === mode) return loading.promise;
+
+  const job = { mode, promise: null };
+  job.promise = loadInBackground(mode).finally(() => {
+    if (loading === job) loading = null;
+  });
+  loading = job;
+  return job.promise;
+}
+
+async function loadInBackground(mode) {
+  const name = MODELS[mode].name;
+  setStatus("loading", `Loading ${name}…`, 0);
+  if (!navigator.onLine && store.get(readyKey(mode)) !== "1") {
+    return failLoad(mode, OFFLINE_MESSAGE);
+  }
+
+  let pct = 0;
+  let lastProgress = performance.now();
+  const watch = setInterval(() => {
+    if (performance.now() - lastProgress > TIMEOUTS.downloadStall) {
+      setStatus("loading", `${name} is still loading. Check the connection if this continues.`, pct);
+    }
+  }, 5000);
+
+  try {
+    const engine = await activate(mode, ({ pct: p }) => {
+      pct = p;
+      lastProgress = performance.now();
+      setStatus("loading", `Loading ${name}… ${p}%`, p);
+    });
+    if (!engine) return null;
+
+    setStatus("ready", engine.lowRam ? `${name} is ready on ${LOW_RAM.name}, the lighter model.` : `${name} is ready.`, 100);
+    if (!isMobileOrTablet) prefetchOther();
+    return engine;
+  } catch (err) {
+    return failLoad(mode, loadErrorText(err), err);
+  } finally {
+    clearInterval(watch);
+  }
+}
+
+function failLoad(mode, text, err) {
+  console.error(`[Sol] ${MODELS[mode].name} did not load: ${text}`, err ?? "");
+  setStatus("error", text, 0);
+  if (mode === currentMode) {
+    showError(`${MODELS[mode].name} couldn’t load`, text, () => ensureModel(mode));
+  }
+  return null;
+}
+
+// On desktop, the other model is downloaded in the background once the current one is ready.
+// On phones and tablets it waits until it is chosen, to keep memory free.
+function prefetchOther() {
+  const other = MODE_ORDER.find((m) => m !== currentMode);
+  if (!other || prefetching || store.get(readyKey(other)) === "1") return;
+  prefetching = true;
+  createEngine(other, noop)
+    .then((engine) => engine.release())
+    .catch((err) => console.warn(`[Sol] Background download of ${MODELS[other].name} did not finish.`, err))
+    .finally(() => {
+      prefetching = false;
+    });
+}
+
+/* ---------- Setup page: name, then both downloads ---------- */
+
+const modelRow = (mode) => document.querySelector(`.model-row[data-mode="${mode}"]`);
+
+function setRow(row, state, text, pct) {
+  if (!row) return;
+  row.dataset.state = state;
+  row.querySelector(".mr-status").textContent = text;
+  row.querySelector(".mr-fill").style.width = `${clamp(pct, 0, 100)}%`;
+}
+
+// Downloads each model in turn. Models already downloaded are marked ready at once.
+async function runSetupDownloads() {
+  for (const mode of MODE_ORDER) {
+    const row = modelRow(mode);
+    if (store.get(readyKey(mode)) === "1") {
+      setRow(row, "ready", "Ready", 100);
+      continue;
+    }
+    setRow(row, "loading", "Starting…", 0);
+    try {
+      const engine = await createEngine(mode, ({ pct }) => setRow(row, "loading", `${pct}%`, pct));
+      await engine.release();
+      setRow(row, "ready", "Ready", 100);
+    } catch (err) {
+      setRow(row, "error", "Couldn’t download", 0);
+      showError(`${MODELS[mode].name} couldn’t download`, loadErrorText(err), runSetupDownloads);
+      return;
+    }
+  }
+}
+
+function initSetup() {
+  el.nameInput.value = readProfile().name || "";
+
+  const check = () => {
+    const result = checkName(el.nameInput.value);
+    el.nameMsg.textContent = result.message ?? "";
+    el.openBtn.disabled = !result.ok;
+    return result;
+  };
+  el.nameInput.addEventListener("input", check);
+  el.nameForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const result = check();
+    if (!result.ok) {
+      el.nameInput.focus();
+      return;
+    }
+    writeProfile({ name: result.name, provider: "local" });
+    location.replace("index.html");
+  });
+
+  check();
+  wireErrorDialog();
+  runSetupDownloads();
+}
+
+/* ---------- Chat page: setup and events ---------- */
+
+function initChat() {
+  currentMode = readMode();
+  live = readDraft();
+  showTitle(live.title);
+  renderSidebarProfile();
+  renderHero();
+  renderTranscript(live.messages);
+  renderChats();
+  initRefs();
+  buildPickerMenu();
+  renderPicker();
+  initDictation();
+  wireErrorDialog();
+  setSidebar(html.dataset.sidebar === "open", { remember: false });
+  syncComposer();
+  autoGrow();
+
+  // Sidebar
+  el.sidebarToggle.addEventListener("click", () => setSidebar(false));
+  el.menuBtn.addEventListener("click", () => setSidebar(true));
+  el.scrim.addEventListener("click", () => setSidebar(false));
+  mobileMedia.addEventListener("change", () => {
+    setSidebar(!mobileMedia.matches && store.get(KEYS.sidebar) !== "closed", { remember: false });
+  });
+
+  // Conversations
+  el.newChat.addEventListener("click", () => startNewChat());
+  el.chatsClear.addEventListener("click", () => armButton(el.chatsClear, clearAllChats));
+  el.chatsList.addEventListener("click", (event) => {
+    const open = event.target.closest("[data-open]");
+    if (open) {
+      openChat(open.dataset.open);
+      return;
+    }
+    const del = event.target.closest("[data-del]");
+    if (del) armButton(del, () => deleteChat(del.dataset.del));
+  });
+  el.chatTitle.addEventListener("input", () => {
+    live.title = el.chatTitle.value.trim().slice(0, 60);
+    document.title = live.title ? `${live.title} · Sol` : "Sol";
+    renderChats();
+    scheduleDraftSave();
+  });
+  el.chatTitle.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      el.chatTitle.blur();
+    }
+  });
+  el.shareBtn.addEventListener("click", shareChat);
+
+  // Composer
+  el.chatForm.addEventListener("submit", onSubmit);
+  el.userInput.addEventListener("input", () => {
+    autoGrow();
+    syncComposer();
+  });
+  el.userInput.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    event.preventDefault(); // Enter sends. Shift+Enter starts a new line.
+    submit();
+  });
+  el.stopBtn.addEventListener("click", () => activeHalt?.("user"));
+  document.querySelectorAll(".chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      el.userInput.value = chip.dataset.prompt || "";
+      autoGrow();
+      submit();
+    });
+  });
+
+  // Menu and scrolling
+  el.pickerBtn.addEventListener("click", togglePicker);
+  el.scrollBtn.addEventListener("click", () => scrollToLatest(true));
+  el.chatLog.addEventListener("scroll", updateScrollButton, { passive: true });
+  window.addEventListener("resize", autoGrow);
+
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest(".picker")) closeMenus();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    if (!el.pickerMenu.hidden) closeMenus();
+    else if (replyBusy) activeHalt?.("user");
+    else if (mobileMedia.matches) setSidebar(false);
+  });
+
+  // Connection, tab and page changes
+  window.addEventListener("online", () => {
+    if (!active && !loading) ensureModel(currentMode);
+  });
+  window.addEventListener("offline", () => {
+    if (loading) {
+      setStatus("error", OFFLINE_MESSAGE, 0);
+      showError("You’re offline", OFFLINE_MESSAGE, () => ensureModel(currentMode));
+    }
+  });
+  window.addEventListener("pagehide", saveDraft);
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) location.reload();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      saveDraft();
+    } else if (!active && !loading) {
+      // Opening the tab again loads the current model in the background.
+      ensureModel(currentMode);
+    }
+  });
+
+  // Load the current model in the background as the page opens.
+  ensureModel(currentMode);
+}
+
+/* ---------- Settings page ---------- */
+
+function setProfileStatus(message) {
+  if (el.profileStatus) el.profileStatus.textContent = message;
+}
+
+function renderSettingsProfile() {
+  const profile = readProfile();
+  paintAvatar(el.settingsAvatar, profile);
+  el.settingsName.textContent = displayName() || "Account";
+  el.profileRemove.disabled = !profile.picture;
+}
+
+async function onPhotoPicked() {
+  const file = el.profilePhoto.files[0];
+  el.profilePhoto.value = ""; // allows picking the same file again
+  if (!file) return;
+  if (!file.type.startsWith("image/")) {
+    setProfileStatus("Please choose an image file.");
+    return;
+  }
+  try {
+    writeProfile({ picture: await squarePhoto(file, 160) });
+    setProfileStatus("Photo saved on this device.");
+    renderSettingsProfile();
+  } catch {
+    setProfileStatus("That image couldn’t be read. Try another one.");
+  }
+}
+
+// Tokens per message, as preset buttons.
+function renderLengthPresets() {
+  const nearest = nearestOption(LENGTHS, window.SOLANCE_SETTINGS.maxTokens);
+  el.lengthPresets.replaceChildren(...LENGTHS.map((option) => {
+    const btn = h("button", "preset", option.label);
+    btn.type = "button";
+    btn.setAttribute("aria-pressed", String(option.value === nearest.value));
+    btn.addEventListener("click", () => {
+      commit({ maxTokens: option.value });
+      renderLengthPresets();
+    });
+    return btn;
+  }));
+  el.lengthDesc.textContent = nearest.desc;
+}
+
+// Removes every saved value this app keeps in the browser.
+function clearLocalData() {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith("solance.")) store.remove(key);
+    }
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function initSettings() {
+  renderSettingsProfile();
+  el.profileName.value = displayName();
+  el.profileForm.addEventListener("submit", (event) => event.preventDefault());
+
+  el.profileName.addEventListener("change", () => {
+    const result = checkName(el.profileName.value);
+    if (!result.ok) {
+      setProfileStatus(result.message || "Your name can’t be empty.");
+      el.profileName.value = displayName();
+      return;
+    }
+    writeProfile({ name: result.name });
+    el.profileName.value = result.name;
+    setProfileStatus("Name saved on this device.");
+    renderSettingsProfile();
+  });
+  el.profilePhoto.addEventListener("change", onPhotoPicked);
+  el.profileRemove.addEventListener("click", () => {
+    writeProfile({ picture: "" });
+    setProfileStatus("Photo removed.");
+    renderSettingsProfile();
+  });
+
+  document.querySelectorAll('input[name="theme"]').forEach((input) => {
+    input.addEventListener("change", () => applyTheme(input.value));
+  });
+
+  renderLengthPresets();
+  el.systemPrompt.value = window.SOLANCE_SETTINGS.systemPrompt;
+  el.systemPrompt.addEventListener("input", () => {
+    commit({ systemPrompt: el.systemPrompt.value.trim() });
+  });
+  el.systemReset.addEventListener("click", () => {
+    el.systemPrompt.value = "";
+    commit({ systemPrompt: "" });
+    toast("Sol’s own instructions are back in use");
+  });
+
+  el.clearChats.addEventListener("click", () => armButton(el.clearChats, () => {
+    writeChats([]);
+    toast("Saved chats deleted");
+  }));
+  el.profileDelete.addEventListener("click", () => armButton(el.profileDelete, () => {
+    clearLocalData();
+    location.replace("setup.html");
+  }));
+}
+
+/* ---------- Start ---------- */
+
+applyTheme(readTheme(), false);
+
+const BOOT = { setup: initSetup, chat: initChat, settings: initSettings };
+if (PAGE !== "setup" && !hasName()) {
+  location.replace("setup.html");
+} else {
+  BOOT[PAGE]?.();
+}
