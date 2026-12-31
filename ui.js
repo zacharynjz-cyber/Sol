@@ -1,7 +1,7 @@
 /* ui.js — Sol
    One file for three pages, chosen by body[data-page]: "setup", "chat" and "settings".
-   Phoenix B (fast) and Ton 2.3 (deep). Each uses WebGPU when the browser allows it,
-   and otherwise the 4-shard CPU build. No sign-in, no build step, no dependencies. */
+   Powhehi 2.1 Fast and Deep Research use WebGPU when available, or the CPU build.
+   Powhehi 1.1 is the lightweight mobile CPU model. No sign-in or build step. */
 
 /* ---------- Models ---------- */
 
@@ -9,8 +9,8 @@ const hfFile = (repo, file) => `https://huggingface.co/${repo}/resolve/main/${fi
 
 const MODELS = {
   fast: {
-    name: "Phoenix B",
-    summary: "Quickest answers for everyday questions.",
+    name: "Powhehi 2.1 Fast",
+    summary: "Quick answers. 3B model; runs slowly on mobile CPU.",
     prompt:
       "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer.",
     webgpu: { id: "solance-3b-v2-fast-MLC", repo: "Sol-ance/solance-3b-v2-fast-MLC" },
@@ -20,8 +20,8 @@ const MODELS = {
     },
   },
   deep: {
-    name: "Ton 2.3",
-    summary: "Reasons step by step before it answers. Slower, more careful.",
+    name: "Powhehi 2.1 Deep Research",
+    summary: "Step-by-step analysis. 3B model; runs slowly on mobile CPU.",
     prompt:
       "You are Solance Deep Research, a rigorous analytical AI assistant. Before answering, carefully verify every claim inside <think>...</think> tags. When reference documents ([Doc 1], [Doc 2], etc.) are provided, cross-check all sources, resolve contradictions, cite every claim inline as [Doc N], and explicitly refuse any detail not supported by the text.",
     webgpu: { id: "solance-3b-v2-deep-MLC", repo: "Sol-ance/solance-3b-v2-deep-MLC" },
@@ -30,9 +30,20 @@ const MODELS = {
       desktop: "solance-3b-v2-deep-Q4_K_M.gguf",
     },
   },
+  mobile: {
+    name: "Powhehi 1.1",
+    summary: "Fast on mobile CPU. 1.5B model; 940.4 MB download.",
+    prompt:
+      "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer.",
+    cpu: {
+      repo: "Sol-ance/solance-1.5b-v1.1-GGUF",
+      desktop: "solance-1.5b-v1.1-Q4_K_M.gguf",
+    },
+  },
 };
 
 const MODE_ORDER = ["fast", "deep"];
+const MODEL_PICKER_ORDER = ["mobile", ...MODE_ORDER];
 const WEBGPU_LIB = "Qwen2.5-3B-Instruct-q4f16_1_cs1k-webgpu.wasm";
 const WEBLLM_URL = "https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm/+esm";
 
@@ -58,7 +69,7 @@ const STOP_TOKENS = [151645, 151643];
 const STOP_MARKERS = ["<|im_end|>", "<|im_start|>", "<|endoftext|>"];
 const THINK_OPEN = "<think>";
 const THINK_CLOSE = "</think>";
-const DEEP_PREFIX = "<think>\n"; // Ton 2.3 starts already reasoning, so the drawer shows it live
+const DEEP_PREFIX = "<think>\n"; // Deep Research starts reasoning so the drawer shows it live
 
 const CHARS_PER_TOKEN = 3;
 const MIN_REPLY_TOKENS = 64;
@@ -328,7 +339,12 @@ function commit(patch) {
 }
 
 const readTheme = () => (store.get(KEYS.theme) === "dark" ? "dark" : "light");
-const readMode = () => (store.get(KEYS.mode) === "deep" ? "deep" : "fast");
+const readMode = () => {
+  const mode = store.get(KEYS.mode);
+  if (mode === "deep" || mode === "fast") return mode;
+  if (mode === "mobile" && isMobileOrTablet) return "mobile";
+  return isMobileOrTablet ? "mobile" : "fast";
+};
 const readTone = () => (store.get(KEYS.tone) === "playful" ? "playful" : "standard");
 
 function applyTheme(theme, persist = true) {
@@ -491,7 +507,8 @@ function renderHero() {
   if (!el.heroTitle) return;
   const band = bandFor(new Date().getHours());
   el.heroEyebrow.textContent = `${BAND_LABEL[band]} · ${MODELS[currentMode].name}`;
-  el.heroTitle.textContent = pick(HERO_LINES[band][currentMode]).replace("{name}", firstName() || "there");
+  const greetingMode = currentMode === "deep" ? "deep" : "fast";
+  el.heroTitle.textContent = pick(HERO_LINES[band][greetingMode]).replace("{name}", firstName() || "there");
   el.heroSub.textContent = MODELS[currentMode].summary;
 }
 
@@ -539,7 +556,7 @@ function wireErrorDialog() {
 
 const blankChat = () => ({ title: "", messages: [], date: 0 });
 
-let currentMode = "fast";  // the model the user has chosen
+let currentMode = isMobileOrTablet ? "mobile" : "fast";  // the model the user has chosen
 let live = blankChat();     // the conversation being written
 let viewing = null;         // a saved conversation shown read-only, or null
 let replyBusy = false;      // true while a reply is in progress
@@ -1188,9 +1205,7 @@ async function streamReply(prompt, limit, turn) {
     const cut = firstMarker(full);
     const kept = cut === -1 ? full : full.slice(0, cut);
 
-    latest = engine.mode === "fast"
-      ? removeThinkBlocks(kept)
-      : kept;
+    latest = engine.mode === "deep" ? kept : removeThinkBlocks(kept);
 
     queueRender(bubble, latest);
 
@@ -1336,29 +1351,32 @@ function startJob(engine, prompt, limit, temp, onText, turn) {
   // CPU fallback.
   const controller = new AbortController();
 
-  const done = engine.handle.createCompletion(prompt, {
-    nPredict: limit,
-    sampling: {
-      temp: 0.3,
-      top_p: 0.9,
-      penalty_repeat: 1.12,
-    },
-    stopTokens: [151645, 151643],
-    abortSignal: controller.signal,
-    onNewToken: (token, _piece, currentText, { abortSignal }) => {
-      if (
-        token === 151645 ||
-        token === 151643 ||
-        currentText.includes("<|im_end|>") ||
-        currentText.includes("<|im_start|>") ||
-        currentText.includes("<|endoftext|>")
-      ) {
-        abortSignal();
-        return;
-      }
-      onText(currentText);
-    },
-  });
+  const done = (async () => {
+    const tokens = await engine.handle.tokenize(prompt, true);
+    await engine.handle.createCompletion(tokens, {
+      nPredict: limit,
+      sampling: {
+        temp: 0.3,
+        top_p: 0.9,
+        penalty_repeat: 1.12,
+      },
+      stopTokens: [151645, 151643],
+      abortSignal: controller.signal,
+      onNewToken: (token, _piece, currentText, { abortSignal }) => {
+        if (
+          token === 151645 ||
+          token === 151643 ||
+          currentText.includes("<|im_end|>") ||
+          currentText.includes("<|im_start|>") ||
+          currentText.includes("<|endoftext|>")
+        ) {
+          abortSignal();
+          return;
+        }
+        onText(currentText);
+      },
+    });
+  })();
 
   return {
     done,
@@ -1385,7 +1403,15 @@ function renderPicker() {
 
 function buildPickerMenu() {
   const groups = [
-    { head: "Model", items: MODE_ORDER.map((m) => ({ group: "model", value: m, label: MODELS[m].name, desc: MODELS[m].summary })) },
+    {
+      head: "Model",
+      items: (isMobileOrTablet ? MODEL_PICKER_ORDER : MODE_ORDER).map((m) => ({
+        group: "model",
+        value: m,
+        label: MODELS[m].name,
+        desc: MODELS[m].summary,
+      })),
+    },
     { head: "Creativity", items: CREATIVITY.map((c) => ({ group: "temp", value: String(c.value), label: c.label, desc: c.desc })) },
     { head: "Tone", items: TONES.map((t) => ({ group: "tone", value: t.value, label: t.label, desc: t.desc })) },
   ];

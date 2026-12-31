@@ -357,7 +357,7 @@ html[data-sidebar="closed"] .menu-btn { display: inline-grid; }
 .msg pre code { padding: 0; background: none; color: var(--text); }
 .cite { color: var(--send); font-weight: 600; }
 
-/* Reasoning drawer (Ton 2.3) */
+/* Reasoning drawer (Deep Research) */
 
 .think { margin-bottom: 0.5rem; border-radius: 12px; background: var(--surface); }
 .think > summary {
