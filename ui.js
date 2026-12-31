@@ -1,7 +1,7 @@
 /* ui.js — Sol
    One file for three pages, chosen by body[data-page]: "setup", "chat" and "settings".
-   Powhehi 2.1 Fast and Deep Research use WebGPU when available, or the CPU build.
-   Powhehi 1.1 is the lightweight mobile CPU model. No sign-in or build step. */
+   Fast, Deep Research, and Powhehi. Each uses local WebGPU or CPU engines. No sign-in,
+   no build step, no dependencies. */
 
 /* ---------- Models ---------- */
 
@@ -9,8 +9,8 @@ const hfFile = (repo, file) => `https://huggingface.co/${repo}/resolve/main/${fi
 
 const MODELS = {
   fast: {
-    name: "Powhehi 2.1 Fast",
-    summary: "Quick answers. 3B model; runs slowly on mobile CPU.",
+    name: "Fast",
+    summary: "Quickest answers for everyday questions.",
     prompt:
       "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer.",
     webgpu: { id: "solance-3b-v2-fast-MLC", repo: "Sol-ance/solance-3b-v2-fast-MLC" },
@@ -20,8 +20,8 @@ const MODELS = {
     },
   },
   deep: {
-    name: "Powhehi 2.1 Deep Research",
-    summary: "Step-by-step analysis. 3B model; runs slowly on mobile CPU.",
+    name: "Deep Research",
+    summary: "Reasons step by step before it answers. Slower, more careful.",
     prompt:
       "You are Solance Deep Research, a rigorous analytical AI assistant. Before answering, carefully verify every claim inside <think>...</think> tags. When reference documents ([Doc 1], [Doc 2], etc.) are provided, cross-check all sources, resolve contradictions, cite every claim inline as [Doc N], and explicitly refuse any detail not supported by the text.",
     webgpu: { id: "solance-3b-v2-deep-MLC", repo: "Sol-ance/solance-3b-v2-deep-MLC" },
@@ -30,21 +30,24 @@ const MODELS = {
       desktop: "solance-3b-v2-deep-Q4_K_M.gguf",
     },
   },
-  mobile: {
-    name: "Powhehi 1.1",
-    summary: "Fast on mobile CPU. 1.5B model; 940.4 MB download.",
+  powhehi: {
+    name: "Powhehi",
+    summary: "Playful, witty, and expressive.",
     prompt:
       "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer.",
-    cpu: {
-      repo: "Sol-ance/solance-1.5b-v1.1-GGUF",
-      desktop: "solance-1.5b-v1.1-Q4_K_M.gguf",
-    },
   },
 };
+const POWHEHI_SUFFIX =
+  " Respond with a warm, playful, witty, and engaging personality while keeping every answer accurate, citing reference documents inline as [Doc N], and refusing details not in the text.";
 
-const MODE_ORDER = ["fast", "deep"];
-const MODEL_PICKER_ORDER = ["mobile", ...MODE_ORDER];
+const MODE_ORDER = ["fast", "deep", "powhehi"];
+const DOWNLOAD_MODES = ["fast", "deep"];
+const engineMode = (mode) => mode === "powhehi" ? "fast" : mode;
 const WEBGPU_LIB = "Qwen2.5-3B-Instruct-q4f16_1_cs1k-webgpu.wasm";
+const MOBILE_WEBGPU = {
+  id: "Qwen2.5-1.5B-Instruct-q4f16_1-MLC",
+  repo: "mlc-ai/Qwen2.5-1.5B-Instruct-q4f16_1-MLC",
+};
 const WEBLLM_URL = "https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm/+esm";
 
 // The lighter fallback for devices that run out of memory.
@@ -59,7 +62,8 @@ const WASM_PATHS = {
   "multi-thread/wllama.wasm": `${WLLAMA_BASE}/multi-thread/wllama.wasm`,
 };
 
-const N_CTX = { desktop: 2048, mobile: 1024, lowRam: 512, webgpu: 4096 };
+const N_CTX_MOBILE = 512;
+const N_CTX = { desktop: 2048, lowRam: 512, webgpu: 4096 };
 const MEMORY_OPTIONS = { n_batch: 256, cache_type_k: "q8_0", cache_type_v: "q8_0" };
 
 /* ---------- Generation ---------- */
@@ -69,7 +73,7 @@ const STOP_TOKENS = [151645, 151643];
 const STOP_MARKERS = ["<|im_end|>", "<|im_start|>", "<|endoftext|>"];
 const THINK_OPEN = "<think>";
 const THINK_CLOSE = "</think>";
-const DEEP_PREFIX = "<think>\n"; // Deep Research starts reasoning so the drawer shows it live
+const DEEP_PREFIX = "<think>\n"; // Deep Research starts in the reasoning drawer
 
 const CHARS_PER_TOKEN = 3;
 const MIN_REPLY_TOKENS = 64;
@@ -77,6 +81,24 @@ const MIN_TOKENS = 64;
 const DEEP_MIN_TOKENS = 1024;
 const DEFAULTS = { temp: 0.1, maxTokens: 512 };
 const MAX_SAVED_CHATS = 50;
+const THINKING_PHASES = [
+  [
+    "Reading prompt", "Understanding context", "Reviewing the question", "Identifying key details",
+    "Mapping the request", "Checking the context", "Sorting relevant points", "Framing the response",
+    "Considering the constraints", "Locating the main idea",
+  ],
+  [
+    "Finding related information", "Looking for useful material", "Searching further",
+    "Piecing the details together", "Connecting the context", "Comparing relevant ideas",
+    "Checking supporting details", "Gathering the main points", "Reviewing possible angles",
+    "Building the explanation",
+  ],
+  [
+    "Polishing details", "Drafting the answer", "Checking the wording", "Tightening the explanation",
+    "Arranging the key points", "Refining the response", "Making the answer clear",
+    "Reviewing the final details", "Preparing the response", "Finishing the draft",
+  ],
+];
 
 const TIMEOUTS = {
   firstToken: 120000, // no first word within two minutes
@@ -104,13 +126,6 @@ const CREATIVITY = [
   { value: 0.9, label: "Maximum", desc: "Most varied. Can drift." },
 ];
 
-const TONES = [
-  { value: "standard", label: "Standard", desc: "Clear and neutral." },
-  { value: "playful", label: "Playful", desc: "Warm and witty." },
-];
-const TONE_TEXT =
-  "Tone: be warm, witty and playful in your wording. Keep every factual claim accurate, keep inline [Doc N] citations, keep refusing anything the documents do not support, and keep any <think> reasoning as instructed.";
-
 // Questions about Sol show the answer at once. The model is not called for them.
 const SOL_QUESTION = /\b(who|what)('s|’s|\s+is|\s+are|\s+was)?\s+(sol|solance)\b|\b(about|introduce|explain)\s+(sol|solance)\b/i;
 const SOL_ANSWER =
@@ -137,18 +152,22 @@ const HERO_LINES = {
   morning: {
     fast: ["Morning, {name}. What’s on your mind?", "Good morning, {name}. Where shall we start?", "Up early, {name}? Ask me anything."],
     deep: ["Good morning, {name}. What shall we examine together?", "Morning, {name}. Bring me a question worth reasoning through.", "Ready when you are, {name}. Take your time with it."],
+    powhehi: ["Morning, {name}. Let's make this a good one.", "Good morning, {name}. Bring me your best question.", "Coffee's optional, curiosity isn't, {name}."],
   },
   afternoon: {
     fast: ["Afternoon, {name}. What can I help with?", "How’s the day going, {name}?", "Whenever you’re ready, {name}."],
     deep: ["Afternoon, {name}. Which problem should we work through?", "Good afternoon, {name}. Share the details and we will go step by step.", "Ready to reason it through, {name}?"],
+    powhehi: ["Afternoon, {name}. What are we untangling today?", "A question, a puzzle, a tiny mystery, {name}?", "Let's put that afternoon curiosity to work, {name}."],
   },
   evening: {
     fast: ["Evening, {name}. What are we working on?", "Good evening, {name}. Ask away.", "Anything you’d like to figure out tonight, {name}?"],
     deep: ["Good evening, {name}. Shall we review something carefully?", "Evening, {name}. A considered answer is one question away.", "What needs a careful answer tonight, {name}?"],
+    powhehi: ["Evening, {name}. Let's give that question some sparkle.", "What's on the agenda tonight, {name}?", "Ready when you are, {name}. Let's make it interesting."],
   },
   night: {
     fast: ["Late night chat, {name}?", "Still up, {name}? I’m here.", "Whenever you’re ready, {name}."],
     deep: ["Late night, {name}. Something you want to think through properly?", "Still up, {name}? Let’s take it slowly.", "Quiet hours, {name}. What should we examine?"],
+    powhehi: ["A late-night question, {name}? Those can be the best ones.", "Still curious, {name}? I'm here for it.", "Let's make this little night owl moment count, {name}."],
   },
 };
 
@@ -174,11 +193,12 @@ const KEYS = Object.freeze({
   chats: "solance.chats",
   draft: "solance.draft",
   mode: "solance.mode",
-  tone: "solance.tone",
   refDocs: "solance.refDocs",
 });
 const readyKey = (mode) => `solance.ready.${mode}`;
 const lowRamKey = (mode) => `solance.lowRam.${mode}`;
+const modelReadyKey = (mode) => readyKey(engineMode(mode));
+const modelLowRamKey = (mode) => lowRamKey(engineMode(mode));
 
 /* ---------- Page setup ---------- */
 
@@ -341,11 +361,8 @@ function commit(patch) {
 const readTheme = () => (store.get(KEYS.theme) === "dark" ? "dark" : "light");
 const readMode = () => {
   const mode = store.get(KEYS.mode);
-  if (mode === "deep" || mode === "fast") return mode;
-  if (mode === "mobile" && isMobileOrTablet) return "mobile";
-  return isMobileOrTablet ? "mobile" : "fast";
+  return Object.prototype.hasOwnProperty.call(MODELS, mode) ? mode : "fast";
 };
-const readTone = () => (store.get(KEYS.tone) === "playful" ? "playful" : "standard");
 
 function applyTheme(theme, persist = true) {
   const next = theme === "dark" ? "dark" : "light";
@@ -556,7 +573,7 @@ function wireErrorDialog() {
 
 const blankChat = () => ({ title: "", messages: [], date: 0 });
 
-let currentMode = isMobileOrTablet ? "mobile" : "fast";  // the model the user has chosen
+let currentMode = "fast";  // the model the user has chosen
 let live = blankChat();     // the conversation being written
 let viewing = null;         // a saved conversation shown read-only, or null
 let replyBusy = false;      // true while a reply is in progress
@@ -829,8 +846,9 @@ function firstMarker(text) {
   return best;
 }
 
-// Fast mode never shows reasoning. Any stray think block is removed.
-const removeThinkBlocks = (text) => text.replace(/<think>[\s\S]*?(?:<\/think>|$)/g, "");
+// Fast and Powhehi never show reasoning. Any stray think block or tag is removed.
+const removeThinkBlocks = (text) =>
+  text.replace(/<think>[\s\S]*?(?:<\/think>|$)/g, "").replace(/<\/?think>/g, "");
 
 // Splits raw model output into reasoning and answer. Works while the reply is still streaming.
 function splitThink(raw) {
@@ -892,6 +910,27 @@ function renderAssistant(bubble, raw, note = "") {
   } else if (noteNode) {
     noteNode.remove();
   }
+}
+
+function updateAssistantStatus(bubble, text) {
+  let node = bubble.querySelector(":scope > .thinking-status");
+  if (!text) {
+    node?.remove();
+    return;
+  }
+  if (!node) {
+    node = h("div", "thinking-status");
+    bubble.prepend(node);
+  }
+  node.textContent = text;
+}
+
+function thinkingLine(elapsed) {
+  if (elapsed < 10000) return "Composing";
+  const phase = elapsed < 20000 ? 0 : elapsed < 40000 ? 1 : 2;
+  const phaseStart = [10000, 20000, 40000][phase];
+  const index = Math.floor((elapsed - phaseStart) / 1400) % THINKING_PHASES[phase].length;
+  return THINKING_PHASES[phase][index];
 }
 
 // Copy takes only the answer, or the note when there is no answer.
@@ -1060,14 +1099,12 @@ function initRefs() {
 
 /* ---------- Chat page: prompts and reply size ---------- */
 
-// One turn: the system prompt, the user message, and the opening used by Deep Research on the CPU engine.
+// One turn: the system prompt and the user message.
 function buildTurn(userText, mode, docs) {
   const custom = window.SOLANCE_SETTINGS.systemPrompt;
-  const tone = readTone() === "playful" && !custom ? ` ${TONE_TEXT}` : "";
-  const system = (custom || MODELS[mode].prompt) + tone;
+  const system = (custom || MODELS[mode].prompt) + (mode === "powhehi" ? POWHEHI_SUFFIX : "");
   const user = docs ? `Reference Documents:\n${docs}\n\nQuestion: ${userText}` : userText;
-  const opening = mode === "deep" ? DEEP_PREFIX : "";
-  return { system, user, opening };
+  return { system, user };
 }
 
 // The raw ChatML text. Only the CPU engine uses it.
@@ -1132,10 +1169,13 @@ async function onSubmit(event) {
   // A reply that has just been stopped may still be clearing.
   if (engineBusy) await waitForEngine();
 
-  const engine = active?.mode === currentMode ? active : await ensureModel(currentMode);
-  if (!engine || engine.mode !== currentMode) return;
+  const engine = active && engineMode(active.mode) === engineMode(currentMode)
+    ? active
+    : await ensureModel(currentMode);
+  if (!engine || engineMode(engine.mode) !== engineMode(currentMode)) return;
+  engine.mode = currentMode;
 
-  const turn = buildTurn(text, engine.mode, referenceBlock());
+  const turn = buildTurn(text, currentMode, referenceBlock());
   const prompt = toChatML(turn);
   const limit = replyLimit(prompt, engine);
 
@@ -1153,12 +1193,20 @@ async function onSubmit(event) {
 // when Stop is pressed, or when a watchdog fires.
 async function streamReply(prompt, limit, turn) {
   const engine = active;
-  const prefix = engine.kind === "cpu" && engine.mode === "deep"
+  const mode = engine.mode;
+  const prefix = engine.kind === "cpu" && mode === "deep"
     ? DEEP_PREFIX
     : "";
 
   const temp = Number(window.SOLANCE_SETTINGS.temp);
   const { row, bubble } = addMessage("assistant", "");
+  const started = performance.now();
+  let firstAt = 0;
+  let hasVisibleText = false;
+  updateAssistantStatus(bubble, thinkingLine(0));
+  const statusTimer = setInterval(() => {
+    if (!hasVisibleText) updateAssistantStatus(bubble, thinkingLine(performance.now() - started));
+  }, 1400);
 
   row.classList.add("streaming");
   replyBusy = true;
@@ -1171,9 +1219,7 @@ async function streamReply(prompt, limit, turn) {
   let closed = false;
   let job = null;
   let tokens = 0;
-  let firstAt = 0;
 
-  const started = performance.now();
   let lastAt = started;
 
   let releaseStop;
@@ -1205,7 +1251,13 @@ async function streamReply(prompt, limit, turn) {
     const cut = firstMarker(full);
     const kept = cut === -1 ? full : full.slice(0, cut);
 
-    latest = engine.mode === "deep" ? kept : removeThinkBlocks(kept);
+    latest = mode !== "deep"
+      ? removeThinkBlocks(kept)
+      : kept;
+    if (latest.trim()) {
+      hasVisibleText = true;
+      updateAssistantStatus(bubble, "");
+    }
 
     queueRender(bubble, latest);
 
@@ -1243,6 +1295,8 @@ async function streamReply(prompt, limit, turn) {
     closed = true;
 
     clearInterval(watchdog);
+    clearInterval(statusTimer);
+    updateAssistantStatus(bubble, "");
     cancelQueuedRender();
 
     activeHalt = null;
@@ -1262,7 +1316,7 @@ async function streamReply(prompt, limit, turn) {
       : "none";
 
     console.info(
-      `[Sol] ${MODELS[engine.mode].name}: ${tokens} tokens in ${seconds.toFixed(1)} s, ${rate} tokens/s, first word after ${wait} s. Stop: ${stopReason ?? "finished"}.`
+      `[Sol] ${MODELS[mode].name}: ${tokens} tokens in ${seconds.toFixed(1)} s, ${rate} tokens/s, first word after ${wait} s. Stop: ${stopReason ?? "finished"}.`
     );
 
     const raw = finishRaw(latest, prefix);
@@ -1351,32 +1405,29 @@ function startJob(engine, prompt, limit, temp, onText, turn) {
   // CPU fallback.
   const controller = new AbortController();
 
-  const done = (async () => {
-    const tokens = await engine.handle.tokenize(prompt, true);
-    await engine.handle.createCompletion(tokens, {
-      nPredict: limit,
-      sampling: {
-        temp: 0.3,
-        top_p: 0.9,
-        penalty_repeat: 1.12,
-      },
-      stopTokens: [151645, 151643],
-      abortSignal: controller.signal,
-      onNewToken: (token, _piece, currentText, { abortSignal }) => {
-        if (
-          token === 151645 ||
-          token === 151643 ||
-          currentText.includes("<|im_end|>") ||
-          currentText.includes("<|im_start|>") ||
-          currentText.includes("<|endoftext|>")
-        ) {
-          abortSignal();
-          return;
-        }
-        onText(currentText);
-      },
-    });
-  })();
+  const done = engine.handle.createCompletion(prompt, {
+    nPredict: limit,
+    sampling: {
+      temp: engine.mode === "powhehi" ? 0.65 : 0.3,
+      top_p: 0.9,
+      penalty_repeat: 1.12,
+    },
+    stopTokens: [151645, 151643],
+    abortSignal: controller.signal,
+    onNewToken: (token, _piece, currentText, { abortSignal }) => {
+      if (
+        token === 151645 ||
+        token === 151643 ||
+        currentText.includes("<|im_end|>") ||
+        currentText.includes("<|im_start|>") ||
+        currentText.includes("<|endoftext|>")
+      ) {
+        abortSignal();
+        return;
+      }
+      onText(currentText);
+    },
+  });
 
   return {
     done,
@@ -1395,8 +1446,7 @@ function renderPicker() {
     const { group, value } = item.dataset;
     let on = false;
     if (group === "model") on = value === currentMode;
-    else if (group === "temp") on = Number(value) === level.value;
-    else on = value === readTone();
+    else on = Number(value) === level.value;
     item.setAttribute("aria-checked", String(on));
   });
 }
@@ -1405,7 +1455,7 @@ function buildPickerMenu() {
   const groups = [
     {
       head: "Model",
-      items: (isMobileOrTablet ? MODEL_PICKER_ORDER : MODE_ORDER).map((m) => ({
+      items: MODE_ORDER.map((m) => ({
         group: "model",
         value: m,
         label: MODELS[m].name,
@@ -1413,7 +1463,6 @@ function buildPickerMenu() {
       })),
     },
     { head: "Creativity", items: CREATIVITY.map((c) => ({ group: "temp", value: String(c.value), label: c.label, desc: c.desc })) },
-    { head: "Tone", items: TONES.map((t) => ({ group: "tone", value: t.value, label: t.label, desc: t.desc })) },
   ];
   const nodes = [];
   for (const group of groups) {
@@ -1439,8 +1488,7 @@ function menuItem({ group, value, label, desc }) {
   btn.addEventListener("click", () => {
     closeMenus();
     if (group === "model") switchModel(value);
-    else if (group === "temp") setTemp(Number(value));
-    else setTone(value);
+    else setTemp(Number(value));
   });
   return btn;
 }
@@ -1464,11 +1512,6 @@ function setTemp(value) {
   renderPicker();
 }
 
-function setTone(value) {
-  store.set(KEYS.tone, value === "playful" ? "playful" : "standard");
-  renderPicker();
-}
-
 // Changing model stops the loaded engine, then loads the chosen model in the background.
 async function switchModel(mode) {
   if (mode === currentMode) return;
@@ -1477,9 +1520,13 @@ async function switchModel(mode) {
   store.set(KEYS.mode, mode);
   renderPicker();
   renderHero();
+  if (active && engineMode(active.mode) === engineMode(mode)) {
+    active.mode = mode;
+    return;
+  }
   await waitForEngine();
   await releaseActive();
-  if (!isMobileOrTablet && !WEBGPU_CRASHED) ensureModel(mode);
+  if (!isMobileOrTablet && !webgpuFailed) ensureModel(mode);
 }
 
 /* ---------- Chat page: voice dictation ---------- */
@@ -1593,24 +1640,30 @@ function loadErrorText(err) {
 }
 
 async function createWebGPU(mode, onProgress) {
-  const { id, repo } = MODELS[mode].webgpu;
+  const model = isMobileOrTablet && engineMode(mode) === "fast"
+    ? MOBILE_WEBGPU
+    : MODELS[engineMode(mode)].webgpu;
+  const { id, repo } = model;
   const webllm = await import(WEBLLM_URL);
   try { sessionStorage.setItem(WEBGPU_BOOTING_KEY, "1"); } catch { /* storage unavailable */ }
   let llm;
   try {
-    llm = await webllm.CreateMLCEngine(id, {
-      appConfig: {
+    const options = {
+      initProgressCallback: (report) => {
+        onProgress({ pct: Math.round((report.progress ?? 0) * 100) });
+      },
+    };
+    if (!(isMobileOrTablet && engineMode(mode) === "fast")) {
+      options.appConfig = {
         model_list: [{
           model: `https://huggingface.co/${repo}`,
           model_id: id,
           model_lib: hfFile(repo, WEBGPU_LIB),
           overrides: { context_window_size: N_CTX.webgpu },
         }],
-      },
-      initProgressCallback: (report) => {
-        onProgress({ pct: Math.round((report.progress ?? 0) * 100) });
-      },
-    });
+      };
+    }
+    llm = await webllm.CreateMLCEngine(id, options);
   } finally {
     try { sessionStorage.removeItem(WEBGPU_BOOTING_KEY); } catch { /* storage unavailable */ }
   }
@@ -1724,6 +1777,7 @@ async function cpuAttempt(attempt, threads, onProgress) {
     await engine.loadModelFromUrl(attempt.source, {
       n_ctx: attempt.nCtx,
       n_threads: threads,
+      useCache: !isMobileOrTablet,
       ...MEMORY_OPTIONS,
       progressCallback: ({ loaded, total }) => {
         onProgress({ pct: total ? Math.round((loaded / total) * 100) : 0 });
@@ -1741,19 +1795,27 @@ async function cpuAttempt(attempt, threads, onProgress) {
 }
 
 async function loadCpu(mode, onProgress) {
-  const cpu = MODELS[mode].cpu;
-  const urls = [hfFile(cpu.repo, cpu.desktop)];
+  const model = engineMode(mode);
+  const cpu = MODELS[model].cpu;
+  const useMobileFastCpu = isMobileOrTablet && model === "fast";
+  const urls = useMobileFastCpu
+    ? [hfFile(LOW_RAM.repo, LOW_RAM.file)]
+    : [hfFile(cpu.repo, cpu.desktop)];
   const lowUrl = hfFile(LOW_RAM.repo, LOW_RAM.file);
 
   const primary = {
-    label: MODELS[mode].name,
+    label: useMobileFastCpu ? LOW_RAM.name : MODELS[mode].name,
     urls,
     source: urls[0],
-    nCtx: isMobileOrTablet ? N_CTX.mobile : N_CTX.desktop,
+    nCtx: isMobileOrTablet ? N_CTX_MOBILE : N_CTX.desktop,
     lowRam: false,
   };
-  const fallback = { label: LOW_RAM.name, urls: [lowUrl], source: lowUrl, nCtx: N_CTX.lowRam, lowRam: true };
-  const plan = store.get(lowRamKey(mode)) === "1" ? [fallback] : [primary, fallback];
+  const fallback = { label: LOW_RAM.name, urls: [lowUrl], source: lowUrl, nCtx: isMobileOrTablet ? N_CTX_MOBILE : N_CTX.lowRam, lowRam: true };
+  const plan = useMobileFastCpu
+    ? [primary]
+    : store.get(modelLowRamKey(mode)) === "1"
+      ? [fallback]
+      : [primary, fallback];
 
   let lastError = null;
   for (const attempt of plan) {
@@ -1765,7 +1827,7 @@ async function loadCpu(mode, onProgress) {
 
     try {
       const handle = await cpuAttempt(attempt, cpuThreads(), onProgress);
-      if (attempt.lowRam) store.set(lowRamKey(mode), "1");
+      if (attempt.lowRam) store.set(modelLowRamKey(mode), "1");
       return {
         kind: "cpu",
         handle,
@@ -1785,10 +1847,11 @@ async function loadCpu(mode, onProgress) {
 
 // Creates an engine for a mode and marks it as downloaded. The engine is not kept by this function.
 async function createEngine(mode, onProgress) {
-  if (!isMobileOrTablet && !webgpuFailed && await webgpuAvailable()) {
+  const mobileFast = isMobileOrTablet && engineMode(mode) === "fast";
+  if (!webgpuFailed && (mobileFast || !isMobileOrTablet) && await webgpuAvailable()) {
     try {
       const engine = await createWebGPU(mode, onProgress);
-      store.set(readyKey(mode), "1");
+      store.set(modelReadyKey(mode), "1");
       return engine;
     } catch (err) {
       webgpuFailed = true;
@@ -1797,22 +1860,25 @@ async function createEngine(mode, onProgress) {
     }
   }
   const engine = await loadCpu(mode, onProgress);
-  store.set(readyKey(mode), "1");
+  store.set(modelReadyKey(mode), "1");
   return engine;
 }
 
 // Makes a mode the loaded model. The previous model is released first, to save memory.
 async function activate(mode, onProgress) {
-  if (active?.mode === mode) return active;
+  if (active && engineMode(active.mode) === engineMode(mode)) {
+    active.mode = mode;
+    return active;
+  }
   await waitForEngine();
   await releaseActive();
   const engine = await createEngine(mode, onProgress);
-  if (currentMode !== mode) {
+  if (engineMode(currentMode) !== engineMode(mode)) {
     // The user chose another model while this one was loading.
     try { await engine.release(); } catch { /* ignore */ }
     return null;
   }
-  active = { mode, ...engine };
+  active = { mode: currentMode, ...engine };
   return active;
 }
 
@@ -1853,8 +1919,11 @@ async function waitForEngine() {
 
 // Loads a mode's model, or joins a load that is already running for it. Never throws.
 function ensureModel(mode) {
-  if (active?.mode === mode) return Promise.resolve(active);
-  if (loading?.mode === mode) return loading.promise;
+  if (active && engineMode(active.mode) === engineMode(mode)) {
+    active.mode = mode;
+    return Promise.resolve(active);
+  }
+  if (loading && engineMode(loading.mode) === engineMode(mode)) return loading.promise;
 
   const job = { mode, promise: null };
   job.promise = loadInBackground(mode).finally(() => {
@@ -1867,7 +1936,7 @@ function ensureModel(mode) {
 async function loadInBackground(mode) {
   const name = MODELS[mode].name;
   setStatus("loading", `Loading ${name}…`, 0);
-  if (!navigator.onLine && store.get(readyKey(mode)) !== "1") {
+  if (!navigator.onLine && store.get(modelReadyKey(mode)) !== "1") {
     return failLoad(mode, OFFLINE_MESSAGE);
   }
 
@@ -1909,8 +1978,8 @@ function failLoad(mode, text, err) {
 // On desktop, the other model is downloaded in the background once the current one is ready.
 // On phones and tablets it waits until it is chosen, to keep memory free.
 function prefetchOther() {
-  const other = MODE_ORDER.find((m) => m !== currentMode);
-  if (!other || prefetching || store.get(readyKey(other)) === "1") return;
+  const other = DOWNLOAD_MODES.find((m) => engineMode(m) !== engineMode(currentMode));
+  if (!other || prefetching || store.get(modelReadyKey(other)) === "1") return;
   prefetching = true;
   createEngine(other, noop)
     .then((engine) => engine.release())
@@ -1933,9 +2002,9 @@ function setRow(row, state, text, pct) {
 
 // Downloads each model in turn. Models already downloaded are marked ready at once.
 async function runSetupDownloads() {
-  for (const mode of MODE_ORDER) {
+  for (const mode of DOWNLOAD_MODES) {
     const row = modelRow(mode);
-    if (store.get(readyKey(mode)) === "1") {
+    if (store.get(modelReadyKey(mode)) === "1") {
       setRow(row, "ready", "Ready", 100);
       continue;
     }

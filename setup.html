@@ -7,7 +7,7 @@
   <title>Welcome · Sol</title>
   <link rel="icon" href="IMG_0120.jpeg" type="image/jpeg" />
   <script src="coi-serviceworker.js"></script>
-  <link rel="stylesheet" href="style.css?v=11" />
+  <link rel="stylesheet" href="style.css?v=12" />
   <script>
     (function () {
       try { document.documentElement.dataset.theme = localStorage.getItem('solance.theme') === 'dark' ? 'dark' : 'light'; } catch (e) {}
@@ -32,16 +32,16 @@
     <section class="card" aria-label="Models">
       <div class="model-row" data-mode="fast" data-state="waiting">
         <div class="mr-text">
-          <span class="mr-name">Powhehi 2.1 Fast</span>
-          <span class="mr-desc">Quick answers. 3B model; runs slowly on mobile CPU.</span>
+          <span class="mr-name">Fast</span>
+          <span class="mr-desc">Quickest answers for everyday questions.</span>
         </div>
         <span class="mr-status">Waiting</span>
         <div class="mr-bar"><div class="mr-fill"></div></div>
       </div>
       <div class="model-row" data-mode="deep" data-state="waiting">
         <div class="mr-text">
-          <span class="mr-name">Powhehi 2.1 Deep Research</span>
-          <span class="mr-desc">Step-by-step analysis. 3B model; runs slowly on mobile CPU.</span>
+          <span class="mr-name">Deep Research</span>
+          <span class="mr-desc">Reasons step by step before it answers. Slower, more careful.</span>
         </div>
         <span class="mr-status">Waiting</span>
         <div class="mr-bar"><div class="mr-fill"></div></div>
@@ -61,6 +61,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="ui.js?v=18"></script>
+  <script type="module" src="ui.js?v=19"></script>
 </body>
 </html>
