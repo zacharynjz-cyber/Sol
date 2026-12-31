@@ -1056,8 +1056,8 @@ function buildTurn(userText, mode, docs) {
 }
 
 // The raw ChatML text. Only the CPU engine uses it.
-function toChatML({ system, user, opening }) {
-  return `<|im_start|>system\n${system}<|im_end|>\n<|im_start|>user\n${user}<|im_end|>\n<|im_start|>assistant\n${opening}`;
+function toChatML(turn) {
+  return `<|im_start|>system\n${turn.system}<|im_end|>\n<|im_start|>user\n${turn.user}<|im_end|>\n<|im_start|>assistant\n`;
 }
 const estimateTokens = (text) => Math.ceil(text.length / CHARS_PER_TOKEN);
 
@@ -1341,13 +1341,25 @@ function startJob(engine, prompt, limit, temp, onText, turn) {
   const done = engine.handle.createCompletion(prompt, {
     nPredict: limit,
     sampling: {
-      temp,
+      temp: 0.3,
       top_p: 0.9,
-      penalty_repeat: 1.08,
+      penalty_repeat: 1.12,
     },
-    stopTokens: STOP_TOKENS,
+    stopTokens: [151645, 151643],
     abortSignal: controller.signal,
-    onNewToken: (_token, _piece, currentText) => onText(currentText),
+    onNewToken: (token, _piece, currentText, { abortSignal }) => {
+      if (
+        token === 151645 ||
+        token === 151643 ||
+        currentText.includes("<|im_end|>") ||
+        currentText.includes("<|im_start|>") ||
+        currentText.includes("<|endoftext|>")
+      ) {
+        abortSignal();
+        return;
+      }
+      onText(currentText);
+    },
   });
 
   return {
