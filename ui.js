@@ -1075,47 +1075,6 @@ function finishTurn() {
   updateScrollButton();
 }
 
-async function onSubmit(event) {
-  event.preventDefault();
-  const text = el.userInput.value.trim();
-  if (!text || replyBusy) return;
-
-  // Blocked words are answered with a grey note and never reach the model.
-  if (containsBlocked(text)) {
-    beginTurn(text);
-    addMessage("assistant", "", BLOCKED_REPLY);
-    finishTurn();
-    scrollToLatest(false);
-    return;
-  }
-
-  // Questions about Sol show the answer straight away.
-  if (SOL_QUESTION.test(text)) {
-    beginTurn(text);
-    addMessage("assistant", SOL_ANSWER);
-    finishTurn();
-    scrollToLatest(false);
-    return;
-  }
-
-  // A reply that has just been stopped may still be clearing. Wait for it, up to the grace time.
-  if (engineBusy) await waitForEngine();
-
-  if (!active || active.mode !== currentMode) {
-    toast(`${MODELS[currentMode].name} is loading. Send your message again when it’s ready.`);
-    ensureModel(currentMode);
-    return;
-  }
-  const turn = buildTurn(text, active.mode, referenceBlock());
-  const prompt = toChatML(turn);
-  const limit = replyLimit(prompt, active);
-  if (limit < MIN_REPLY_TOKENS) {
-    toast("These reference documents are too long for this device. Shorten them or clear them.");
-    return;
-  }
-
-  beginTurn(text);  await streamReply(prompt, limit, turn);
-}
 
 async function onSubmit(event) {
   event.preventDefault();
