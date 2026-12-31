@@ -12,7 +12,7 @@ const MODELS = {
     name: "Sagittarius B",
     summary: "Quickest answers for everyday questions.",
     prompt:
-      "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer. Keep everyday answers clear and concise unless asked for step-by-step detail.",
+      "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer. Never invent facts, items, characters, or game features that do not exist. If a question assumes something false or nonexistent, politely correct it instead of making up an answer. Always check the previous messages in this chat carefully so you stay on the exact topic being discussed. Keep everyday answers clear and concise unless asked for step-by-step detail.",
     webgpu: { id: "solance-3b-v2-fast-MLC", repo: "Sol-ance/solance-3b-v2-fast-MLC" },
     cpu: {
       repo: "Sol-ance/solance-3b-v2-fast-GGUF",
@@ -34,10 +34,9 @@ const MODELS = {
     name: "Powhehi",
     summary: "Playful, witty, and expressive.",
     prompt:
-      "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer.",
+      "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer. Never invent facts, items, characters, or game features that do not exist. If a question assumes something false or nonexistent, politely correct it instead of making up an answer. Always check the previous messages in this chat carefully so you stay on the exact topic being discussed. Keep everyday answers clear and concise unless asked for step-by-step detail.",
   },
 };
-MODELS.powhehi.prompt += " Keep everyday answers clear and concise unless asked for step-by-step detail.";
 const POWHEHI_SUFFIX =
   " Respond with a warm, playful, witty, and engaging personality while keeping every answer accurate, citing reference documents inline as [Doc N], and refusing details not in the text.";
 
@@ -795,7 +794,43 @@ function renderMessageText(node, text, isAssistant) {
     if (!block) continue;
     if (block.length >= 6 && block.startsWith("```") && block.endsWith("```")) {
       const pre = h("pre");
-      pre.append(h("code", null, block.slice(3, -3).replace(/^[\w+.-]{0,20}\n/, "").replace(/\n$/, "")));
+      const codeText = block.slice(3, -3).replace(/^[\w+.-]{0,20}\n/, "").replace(/\n$/, "");
+      const code = h("code", null, codeText);
+      const copyButton = h("button", "code-copy-btn", "Copy");
+      copyButton.type = "button";
+      copyButton.setAttribute("aria-label", "Copy code block");
+      copyButton.title = "Copy code";
+      Object.assign(pre.style, {
+        position: "relative",
+        paddingTop: "2.2rem",
+        border: "1px solid rgba(0, 0, 0, 0.18)",
+        backgroundColor: "rgba(0, 0, 0, 0.06)",
+      });
+      Object.assign(copyButton.style, {
+        position: "absolute",
+        top: "0.4rem",
+        right: "0.5rem",
+        zIndex: "1",
+        padding: "0.2rem 0.45rem",
+        border: "1px solid rgba(0, 0, 0, 0.18)",
+        borderRadius: "6px",
+        backgroundColor: "rgba(0, 0, 0, 0.08)",
+        color: "inherit",
+        fontSize: "0.75rem",
+      });
+      copyButton.addEventListener("click", async () => {
+        if (!await copyText(codeText)) {
+          toast("Couldn’t copy code. Select the code instead.");
+          return;
+        }
+        copyButton.textContent = "Copied";
+        copyButton.title = "Copied";
+        setTimeout(() => {
+          copyButton.textContent = "Copy";
+          copyButton.title = "Copy code";
+        }, 1600);
+      });
+      pre.append(copyButton, code);
       node.append(pre);
       continue;
     }
