@@ -17,7 +17,6 @@ const MODELS = {
     cpu: {
       repo: "Sol-ance/solance-3b-v2-fast-GGUF",
       desktop: "solance-3b-v2-fast-Q4_K_M.gguf",
-      shards: [1, 2, 3, 4].map((n) => `solance-3b-v2-fast-IQ3_M-0000${n}-of-00004.gguf`),
     },
   },
   deep: {
@@ -29,7 +28,6 @@ const MODELS = {
     cpu: {
       repo: "Sol-ance/solance-3b-v2-deep-GGUF",
       desktop: "solance-3b-v2-deep-Q4_K_M.gguf",
-      shards: [1, 2, 3, 4].map((n) => `solance-3b-v2-deep-IQ3_M-0000${n}-of-00004.gguf`),
     },
   },
 };
@@ -1718,15 +1716,13 @@ async function cpuAttempt(attempt, threads, onProgress) {
 
 async function loadCpu(mode, onProgress) {
   const cpu = MODELS[mode].cpu;
-  const urls = isMobileOrTablet
-    ? cpu.shards.map((file) => hfFile(cpu.repo, file))
-    : [hfFile(cpu.repo, cpu.desktop)];
+  const urls = [hfFile(cpu.repo, cpu.desktop)];
   const lowUrl = hfFile(LOW_RAM.repo, LOW_RAM.file);
 
   const primary = {
     label: MODELS[mode].name,
     urls,
-    source: isMobileOrTablet ? urls : urls[0],
+    source: urls[0],
     nCtx: isMobileOrTablet ? N_CTX.mobile : N_CTX.desktop,
     lowRam: false,
   };
