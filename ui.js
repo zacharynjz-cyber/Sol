@@ -9,10 +9,10 @@ const hfFile = (repo, file) => `https://huggingface.co/${repo}/resolve/main/${fi
 
 const MODELS = {
   fast: {
-    name: "Fast",
+    name: "Sagittarius B",
     summary: "Quickest answers for everyday questions.",
     prompt:
-      "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer.",
+      "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer. Keep everyday answers clear and concise unless asked for step-by-step detail.",
     webgpu: { id: "solance-3b-v2-fast-MLC", repo: "Sol-ance/solance-3b-v2-fast-MLC" },
     cpu: {
       repo: "Sol-ance/solance-3b-v2-fast-GGUF",
@@ -20,7 +20,7 @@ const MODELS = {
     },
   },
   deep: {
-    name: "Deep Research",
+    name: "Ton 2.0",
     summary: "Reasons step by step before it answers. Slower, more careful.",
     prompt:
       "You are Solance Deep Research, a rigorous analytical AI assistant. Before answering, carefully verify every claim inside <think>...</think> tags. When reference documents ([Doc 1], [Doc 2], etc.) are provided, cross-check all sources, resolve contradictions, cite every claim inline as [Doc N], and explicitly refuse any detail not supported by the text.",
@@ -37,6 +37,7 @@ const MODELS = {
       "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer.",
   },
 };
+MODELS.powhehi.prompt += " Keep everyday answers clear and concise unless asked for step-by-step detail.";
 const POWHEHI_SUFFIX =
   " Respond with a warm, playful, witty, and engaging personality while keeping every answer accurate, citing reference documents inline as [Doc N], and refusing details not in the text.";
 
@@ -62,8 +63,8 @@ const WASM_PATHS = {
   "multi-thread/wllama.wasm": `${WLLAMA_BASE}/multi-thread/wllama.wasm`,
 };
 
-const N_CTX_MOBILE = 512;
-const N_CTX = { desktop: 2048, lowRam: 512, webgpu: 4096 };
+const N_CTX_MOBILE = 2048;
+const N_CTX = { desktop: 2048, lowRam: 1024, webgpu: 4096 };
 const MEMORY_OPTIONS = { n_batch: 256, cache_type_k: "q8_0", cache_type_v: "q8_0" };
 
 /* ---------- Generation ---------- */
@@ -77,9 +78,7 @@ const DEEP_PREFIX = "<think>\n"; // Deep Research starts in the reasoning drawer
 
 const CHARS_PER_TOKEN = 3;
 const MIN_REPLY_TOKENS = 64;
-const MIN_TOKENS = 64;
-const DEEP_MIN_TOKENS = 1024;
-const DEFAULTS = { temp: 0.1, maxTokens: 512 };
+const DEFAULTS = { temp: 0.1 };
 const MAX_SAVED_CHATS = 50;
 const THINKING_PHASES = [
   [
@@ -103,19 +102,9 @@ const THINKING_PHASES = [
 const TIMEOUTS = {
   firstToken: 120000, // no first word within two minutes
   stall: 60000, // silent for a minute part-way through a reply
-  maxReply: 240000, // a whole reply longer than four minutes
   stopGrace: 1500, // time the engine gets to honour a stop before it is reset
   downloadStall: 60000,
 };
-
-// Tokens per message. These limit each reply, and they are shown in Settings.
-const LENGTHS = [
-  { value: 64, label: "Low", desc: "Short answers. Fastest." },
-  { value: 256, label: "Medium", desc: "A paragraph or two." },
-  { value: 512, label: "Normal", desc: "Most answers fit comfortably." },
-  { value: 1024, label: "High", desc: "Longer explanations." },
-  { value: 2048, label: "Maximum", desc: "Long-form replies. Slowest." },
-];
 
 // Creativity sets the temperature. It is shown in the menu under the message box.
 const CREATIVITY = [
@@ -187,7 +176,6 @@ const KEYS = Object.freeze({
   theme: "solance.theme",
   sidebar: "solance.sidebar",
   temp: "solance.temp",
-  maxTokens: "solance.maxTokens",
   systemPrompt: "solance.systemPrompt",
   profile: "solance.profile",
   chats: "solance.chats",
@@ -261,7 +249,6 @@ const el = {
   pickerMenu: $("picker-menu"),
   micBtn: $("mic-btn"),
   sendBtn: $("send-btn"),
-  stopBtn: $("stop-btn"),
   nameForm: $("name-form"),
   nameInput: $("name"),
   nameMsg: $("name-msg"),
@@ -273,8 +260,6 @@ const el = {
   profileStatus: $("profile-status"),
   settingsAvatar: $("settings-avatar"),
   settingsName: $("settings-name"),
-  lengthPresets: $("length-presets"),
-  lengthDesc: $("length-desc"),
   systemPrompt: $("system-prompt"),
   systemReset: $("system-reset"),
   clearChats: $("settings-clear-chats"),
@@ -331,6 +316,7 @@ const store = {
 // Static markup only. User content never goes into these strings.
 const ICON = {
   user: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="9" r="3.6"/><path d="M4.9 20c1.4-3.6 4-5.4 7.1-5.4s5.7 1.8 7.1 5.4"/></svg>',
+  send: '<span class="sol-mark" aria-hidden="true"><span class="sol-core"></span><span class="sol-orbit"><span class="sol-dot"></span></span></span>',
   copy:
     '<span class="copy-ico">' +
     '<svg class="ico ico-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V7.5A2.5 2.5 0 0 1 7.5 5H15"/></svg>' +
@@ -343,10 +329,9 @@ const ICON = {
 // The settings object read by the prompt code. Its fields are updated in place.
 function readSettings() {
   const temp = parseFloat(store.get(KEYS.temp));
-  const maxTokens = parseFloat(store.get(KEYS.maxTokens));
+  store.remove("solance.maxTokens");
   return {
     temp: round1(clamp(Number.isFinite(temp) ? temp : DEFAULTS.temp, 0, 1)),
-    maxTokens: Math.round(clamp(Number.isFinite(maxTokens) ? maxTokens : DEFAULTS.maxTokens, MIN_TOKENS, 2048)),
     systemPrompt: (store.get(KEYS.systemPrompt) ?? "").trim(),
   };
 }
@@ -951,7 +936,8 @@ function copyButton(bubble) {
   const btn = h("button", "copy-btn");
   btn.type = "button";
   btn.setAttribute("aria-label", "Copy message");
-  btn.innerHTML = `${ICON.copy}<span class="copy-label">Copy</span>`;
+  btn.title = "Copy message";
+  btn.innerHTML = ICON.copy;
 
   let timer = 0;
   btn.addEventListener("click", async () => {
@@ -960,13 +946,12 @@ function copyButton(bubble) {
       toast("Couldn’t copy. Select the text instead.");
       return;
     }
-    const label = btn.querySelector(".copy-label");
     btn.classList.add("copied");
-    label.textContent = "Copied";
+    btn.title = "Copied";
     clearTimeout(timer);
     timer = setTimeout(() => {
       btn.classList.remove("copied");
-      label.textContent = "Copy";
+      btn.title = "Copy message";
     }, 1600);
   });
   return btn;
@@ -1052,9 +1037,14 @@ function autoGrow() {
 
 // Shows Send or Stop, and keeps the share button in step with the conversation.
 function syncComposer() {
-  el.sendBtn.hidden = replyBusy;
-  el.stopBtn.hidden = !replyBusy;
-  el.sendBtn.disabled = !el.userInput.value.trim();
+  el.sendBtn.classList.toggle("is-busy", replyBusy);
+  el.sendBtn.disabled = !replyBusy && !el.userInput.value.trim();
+  el.sendBtn.setAttribute("aria-label", replyBusy ? "Stop generating" : "Send message");
+  el.sendBtn.title = replyBusy ? "Stop generating" : "Send message";
+  if (el.sendBtn.dataset.icon !== "send") {
+    el.sendBtn.innerHTML = ICON.send;
+    el.sendBtn.dataset.icon = "send";
+  }
   el.composerBox.classList.toggle("is-busy", replyBusy);
   el.userInput.placeholder = viewing ? "Send a message to start a new chat" : "Ask Sol anything…";
   const hasMessages = viewing ? viewing.messages.length > 0 : el.chatLog.children.length > 0;
@@ -1099,25 +1089,65 @@ function initRefs() {
 
 /* ---------- Chat page: prompts and reply size ---------- */
 
-// One turn: the system prompt and the user message.
+// Builds the current turn with complete turns from the active conversation.
 function buildTurn(userText, mode, docs) {
   const custom = window.SOLANCE_SETTINGS.systemPrompt;
   const system = (custom || MODELS[mode].prompt) + (mode === "powhehi" ? POWHEHI_SUFFIX : "");
   const user = docs ? `Reference Documents:\n${docs}\n\nQuestion: ${userText}` : userText;
-  return { system, user };
+  const history = [];
+  let pendingTurn = [];
+  if (!viewing) {
+    for (const message of readTranscript()) {
+      const text = message.role === "assistant"
+        ? removeThinkBlocks(String(message.text ?? "")).trim()
+        : String(message.text ?? "").trim();
+      if (!text) continue;
+      if (message.role === "user") {
+        if (pendingTurn.length) history.push(pendingTurn);
+        pendingTurn = [{ role: "user", content: text }];
+      } else if (pendingTurn.length) {
+        pendingTurn.push({ role: "assistant", content: text });
+        history.push(pendingTurn);
+        pendingTurn = [];
+      }
+    }
+    if (pendingTurn.length) history.push(pendingTurn);
+  }
+  return { system, user, mode, history };
+}
+
+function turnMessages(turn) {
+  return [
+    { role: "system", content: turn.system },
+    ...turn.history.flat(),
+    { role: "user", content: turn.user },
+  ];
 }
 
 // The raw ChatML text. Only the CPU engine uses it.
 function toChatML(turn) {
-  return `<|im_start|>system\n${turn.system}<|im_end|>\n<|im_start|>user\n${turn.user}<|im_end|>\n<|im_start|>assistant\n`;
+  const messages = turnMessages(turn)
+    .map(({ role, content }) => `<|im_start|>${role}\n${content}<|im_end|>`)
+    .join("\n");
+  return `${messages}\n<|im_start|>assistant\n${turn.mode === "deep" ? DEEP_PREFIX : ""}`;
 }
 const estimateTokens = (text) => Math.ceil(text.length / CHARS_PER_TOKEN);
 
-// The largest reply that still fits after the prompt. Deep Research has its own minimum.
+const replyCeiling = (mode) => mode === "deep" ? 2048 : 1024;
+
+// Drop the oldest complete turns before reducing the space available to the current reply.
+function fitTurnToContext(turn, engine) {
+  const fitted = { ...turn, history: [...turn.history] };
+  const promptBudget = engine.nCtx - replyCeiling(turn.mode) - 16;
+  while (fitted.history.length && estimateTokens(toChatML(fitted)) > promptBudget) {
+    fitted.history.shift();
+  }
+  return fitted;
+}
+
 function replyLimit(prompt, engine) {
-  const wanted = Number(window.SOLANCE_SETTINGS.maxTokens) || DEFAULTS.maxTokens;
-  const asked = engine.mode === "deep" ? Math.max(wanted, DEEP_MIN_TOKENS) : wanted;
-  return Math.min(asked, engine.nCtx - estimateTokens(prompt) - 16);
+  const remaining = engine.nCtx - estimateTokens(prompt) - 16;
+  return Math.min(replyCeiling(engine.mode), remaining);
 }
 
 /* ---------- Chat page: sending ---------- */
@@ -1175,12 +1205,15 @@ async function onSubmit(event) {
   if (!engine || engineMode(engine.mode) !== engineMode(currentMode)) return;
   engine.mode = currentMode;
 
-  const turn = buildTurn(text, currentMode, referenceBlock());
+  const turn = fitTurnToContext(
+    buildTurn(text, currentMode, referenceBlock()),
+    engine,
+  );
   const prompt = toChatML(turn);
   const limit = replyLimit(prompt, engine);
 
   if (limit < MIN_REPLY_TOKENS) {
-    toast("These reference documents are too long for this device. Shorten them or clear them.");
+    toast("This message and its reference documents leave too little room to reply. Shorten the message or documents.");
     return;
   }
 
@@ -1271,8 +1304,6 @@ async function streamReply(prompt, limit, turn) {
       halt("stalled");
     } else if (firstAt && now - lastAt > TIMEOUTS.stall) {
       halt("stalled");
-    } else if (now - started > TIMEOUTS.maxReply) {
-      halt("slow");
     }
   }, 1000);
 
@@ -1341,11 +1372,7 @@ function replyNote(stopReason, failure, parts) {
   }
 
   if (stopReason === "stalled") {
-    return "Sol stopped responding. Try again, or lower Tokens per message in Settings.";
-  }
-
-  if (stopReason === "slow") {
-    return "This reply took longer than four minutes, so it was stopped. Try a lower Tokens per message in Settings.";
+    return "Sol stopped responding. Try again in a moment.";
   }
 
   if (failure) {
@@ -1355,7 +1382,7 @@ function replyNote(stopReason, failure, parts) {
   if (parts.answer) return "";
 
   if (parts.hasThink) {
-    return "The reasoning ran out before an answer was written. Try a higher Tokens per message in Settings.";
+    return "The reasoning ran out before an answer was written. Try a shorter prompt.";
   }
 
   return "No reply was produced. Try rephrasing.";
@@ -1371,10 +1398,7 @@ function startJob(engine, prompt, limit, temp, onText, turn) {
 
     const done = (async () => {
       const stream = await llm.chat.completions.create({
-        messages: [
-          { role: "system", content: turn.system },
-          { role: "user", content: turn.user },
-        ],
+        messages: turnMessages(turn),
         stream: true,
         max_tokens: limit,
         temperature: temp,
@@ -1653,7 +1677,18 @@ async function createWebGPU(mode, onProgress) {
         onProgress({ pct: Math.round((report.progress ?? 0) * 100) });
       },
     };
-    if (!(isMobileOrTablet && engineMode(mode) === "fast")) {
+    if (isMobileOrTablet && engineMode(mode) === "fast") {
+      const mobileModel = webllm.prebuiltAppConfig?.model_list
+        ?.find((record) => record.model_id === id);
+      if (!mobileModel) throw new EngineError("create", "The mobile WebGPU model is not in this WebLLM build.");
+      options.appConfig = {
+        ...webllm.prebuiltAppConfig,
+        model_list: [{
+          ...mobileModel,
+          overrides: { ...mobileModel.overrides, context_window_size: N_CTX_MOBILE },
+        }],
+      };
+    } else {
       options.appConfig = {
         model_list: [{
           model: `https://huggingface.co/${repo}`,
@@ -1670,7 +1705,7 @@ async function createWebGPU(mode, onProgress) {
   return {
     kind: "webgpu",
     handle: llm,
-    nCtx: N_CTX.webgpu,
+    nCtx: isMobileOrTablet && engineMode(mode) === "fast" ? N_CTX_MOBILE : N_CTX.webgpu,
     lowRam: false,
     release: () => llm.unload(),
   };
@@ -1807,10 +1842,10 @@ async function loadCpu(mode, onProgress) {
     label: useMobileFastCpu ? LOW_RAM.name : MODELS[mode].name,
     urls,
     source: urls[0],
-    nCtx: isMobileOrTablet ? N_CTX_MOBILE : N_CTX.desktop,
+    nCtx: useMobileFastCpu ? N_CTX.lowRam : isMobileOrTablet ? N_CTX_MOBILE : N_CTX.desktop,
     lowRam: false,
   };
-  const fallback = { label: LOW_RAM.name, urls: [lowUrl], source: lowUrl, nCtx: isMobileOrTablet ? N_CTX_MOBILE : N_CTX.lowRam, lowRam: true };
+  const fallback = { label: LOW_RAM.name, urls: [lowUrl], source: lowUrl, nCtx: N_CTX.lowRam, lowRam: true };
   const plan = useMobileFastCpu
     ? [primary]
     : store.get(modelLowRamKey(mode)) === "1"
@@ -2115,7 +2150,10 @@ function initChat() {
     event.preventDefault(); // Enter sends. Shift+Enter starts a new line.
     submit();
   });
-  el.stopBtn.addEventListener("click", () => activeHalt?.("user"));
+  el.sendBtn.addEventListener("click", () => {
+    if (replyBusy) activeHalt?.("user");
+    else submit();
+  });
   document.querySelectorAll(".chip").forEach((chip) => {
     chip.addEventListener("click", () => {
       el.userInput.value = chip.dataset.prompt || "";
@@ -2196,22 +2234,6 @@ async function onPhotoPicked() {
   }
 }
 
-// Tokens per message, as preset buttons.
-function renderLengthPresets() {
-  const nearest = nearestOption(LENGTHS, window.SOLANCE_SETTINGS.maxTokens);
-  el.lengthPresets.replaceChildren(...LENGTHS.map((option) => {
-    const btn = h("button", "preset", option.label);
-    btn.type = "button";
-    btn.setAttribute("aria-pressed", String(option.value === nearest.value));
-    btn.addEventListener("click", () => {
-      commit({ maxTokens: option.value });
-      renderLengthPresets();
-    });
-    return btn;
-  }));
-  el.lengthDesc.textContent = nearest.desc;
-}
-
 // Removes every saved value this app keeps in the browser.
 function clearLocalData() {
   try {
@@ -2252,7 +2274,6 @@ function initSettings() {
     input.addEventListener("change", () => applyTheme(input.value));
   });
 
-  renderLengthPresets();
   el.systemPrompt.value = window.SOLANCE_SETTINGS.systemPrompt;
   el.systemPrompt.addEventListener("input", () => {
     commit({ systemPrompt: el.systemPrompt.value.trim() });

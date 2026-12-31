@@ -8,7 +8,6 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="description" content="Sol: a private AI assistant that runs in your browser." />
   <title>Sol</title>
-  <link rel="icon" href="IMG_0120.jpeg" type="image/jpeg" />
 
   <!-- Makes the page cross-origin isolated on GitHub Pages, so the engine can use several threads. -->
   <script src="coi-serviceworker.js"></script>
@@ -34,7 +33,7 @@
     <aside id="sidebar" class="sidebar" aria-label="Chats and navigation">
       <div class="sb-top">
         <a class="brand" href="index.html" aria-label="Sol home">
-          <span class="logo"><img src="IMG_0120.jpeg" alt="" /></span>
+          <span class="logo" aria-hidden="true"><span class="sol-mark"><span class="sol-core"></span><span class="sol-orbit"><span class="sol-dot"></span></span></span></span>
           <span class="brand-name">Sol</span>
         </a>
         <button id="sidebar-toggle" class="icon-btn" type="button" aria-expanded="true"
@@ -80,7 +79,7 @@
         </button>
         <span class="topbar-fill"></span>
         <input id="chat-title" class="title-input" type="text" maxlength="60"
-          placeholder="New chat" aria-label="Chat title" autocomplete="off" />
+          placeholder="" aria-label="Chat title" autocomplete="off" />
         <button id="share-btn" class="icon-btn" type="button" aria-label="Share conversation" title="Share conversation">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M8 7l4-4 4 4" /><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7" /></svg>
         </button>
@@ -94,7 +93,7 @@
 
       <div id="stage" class="stage" data-state="empty">
         <section id="hero" class="hero">
-          <span class="logo hero-logo"><img src="IMG_0120.jpeg" alt="" /></span>
+          <span class="logo hero-logo" aria-hidden="true"><span class="sol-mark"><span class="sol-core"></span><span class="sol-orbit"><span class="sol-dot"></span></span></span></span>
           <p id="hero-eyebrow" class="hero-eyebrow">Hello</p>
           <h2 id="hero-title" class="hero-title">Whenever you’re ready.</h2>
           <p id="hero-sub" class="hero-sub">Ask anything. Sol answers on this device.</p>
@@ -109,7 +108,6 @@
 
         <button id="scroll-bottom" class="scroll-fab" type="button" aria-label="Scroll to latest message">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
-          Latest
         </button>
       </div>
 
@@ -148,11 +146,8 @@
                 <button id="mic-btn" class="mic-btn" type="button" aria-label="Dictate" aria-pressed="false" title="Dictate" hidden>
                   <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
                 </button>
-                <button id="stop-btn" class="stop-btn" type="button" aria-label="Stop generating" hidden>
-                  <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2.5" fill="currentColor" stroke="none" /></svg>
-                </button>
-                <button id="send-btn" class="send-btn" type="submit" disabled aria-label="Send message">
-                  <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></svg>
+                <button id="send-btn" class="send-btn" type="button" disabled aria-label="Send message" title="Send message">
+                  <span class="sol-mark" aria-hidden="true"><span class="sol-core"></span><span class="sol-orbit"><span class="sol-dot"></span></span></span>
                 </button>
               </div>
             </div>
@@ -175,6 +170,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="ui.js?v=19"></script>
+  <script type="module" src="ui.js?v=20"></script>
 </body>
 </html>

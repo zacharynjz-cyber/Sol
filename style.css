@@ -13,10 +13,11 @@
   --text: #161C29;
   --muted: rgba(22, 28, 41, 0.66);
   --faint: rgba(22, 28, 41, 0.44);
-  --send: #2F5BD3;
-  --send-hi: #2449B8;
+  --send: #C85A17;
+  --send-hi: #A8480F;
   --send-ink: #FFFFFF;
-  --send-soft: rgba(47, 91, 211, 0.10);
+  --send-soft: #FDF3EC;
+  --send-border: #A8480F;
   --track: rgba(20, 28, 44, 0.06);
   --danger: #C23B30;
   --backdrop: rgba(12, 16, 24, 0.28);
@@ -35,10 +36,11 @@
   --text: #E6EBF3;
   --muted: rgba(230, 236, 246, 0.66);
   --faint: rgba(230, 236, 246, 0.42);
-  --send: #6F8CFF;
-  --send-hi: #8AA2FF;
-  --send-ink: #0B1020;
-  --send-soft: rgba(111, 140, 255, 0.14);
+  --send: #C85A17;
+  --send-hi: #A8480F;
+  --send-ink: #FFFFFF;
+  --send-soft: #FDF3EC;
+  --send-border: #A8480F;
   --track: rgba(230, 236, 246, 0.06);
   --danger: #F08080;
   --backdrop: rgba(3, 6, 10, 0.6);
@@ -70,7 +72,7 @@ button, input, textarea { font: inherit; color: inherit; }
 button { border: 0; background: none; padding: 0; }
 button, a, label { cursor: pointer; touch-action: manipulation; }
 input[type="text"], input[type="password"], textarea { font-size: 16px; } /* stops iOS zooming */
-:focus-visible { outline: 2px solid var(--send); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--send-border); outline-offset: 2px; }
 
 .sr-only {
   position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
@@ -89,12 +91,17 @@ input[type="text"], input[type="password"], textarea { font-size: 16px; } /* sto
 /* ---------- Logo, avatar, buttons ---------- */
 
 .logo {
-  flex: none; display: block; width: 2rem; height: 2rem; border-radius: 10px;
-  overflow: hidden; background: #0B0F16;
+  flex: none; display: grid; place-items: center; width: 2rem; height: 2rem;
+  color: var(--send);
 }
-.logo img { display: block; width: 100%; height: 100%; object-fit: cover; transform: scale(1.55); }
-.logo.xl { width: 3.6rem; height: 3.6rem; border-radius: 16px; }
-.logo.hero-logo { width: 4.2rem; height: 4.2rem; border-radius: 17px; margin-bottom: 0.3rem; }
+.sol-mark { position: relative; display: grid; place-items: center; width: 1.65rem; height: 1.65rem; color: var(--send); transition: transform 0.55s var(--ease); }
+.sol-core { width: 0.68rem; height: 0.68rem; border-radius: 50%; background: currentColor; }
+.sol-orbit { position: absolute; inset: 0.28rem -0.02rem; border: 1.6px solid currentColor; border-radius: 50%; transform: rotate(-28deg); }
+.sol-dot { position: absolute; top: -0.16rem; left: 50%; width: 0.3rem; height: 0.3rem; border-radius: 50%; background: currentColor; transform: translateX(-50%); }
+.logo.xl { width: 3.6rem; height: 3.6rem; }
+.logo.xl .sol-mark { width: 2.8rem; height: 2.8rem; }
+.logo.hero-logo { width: 4.2rem; height: 4.2rem; margin-bottom: 0.3rem; }
+.logo.hero-logo .sol-mark { width: 3.2rem; height: 3.2rem; }
 
 .avatar {
   flex: none; display: grid; place-items: center;
@@ -257,14 +264,14 @@ html[data-sidebar="closed"] .menu-btn { display: inline-grid; }
 
 /* The conversation title is small and sits at the top right, beside the share button. */
 .title-input {
-  width: 15rem; max-width: 45vw; padding: 0.3rem 0.5rem; border-radius: 8px;
-  background: transparent; font-size: 0.8rem; font-weight: 550; color: var(--muted);
-  text-align: right; text-overflow: ellipsis; outline: none;
-  transition: background 0.2s, color 0.2s;
+  width: 15rem; max-width: 45vw; padding: 0.3rem 0.5rem; border: 1px solid transparent; border-radius: 8px;
+  background: transparent; font-size: 0.8rem; font-weight: 550; color: transparent;
+  caret-color: transparent; text-align: right; text-overflow: ellipsis; outline: none;
+  transition: background 0.2s, color 0.2s, border-color 0.2s;
 }
-.title-input::placeholder { color: var(--faint); }
+.title-input::placeholder { color: transparent; }
 .title-input:hover { background: var(--track); }
-.title-input:focus { background: var(--track); color: var(--text); }
+.title-input:focus { background: var(--track); border-color: var(--send-border); color: var(--text); caret-color: var(--send); }
 .title-input:read-only { cursor: default; }
 .title-input:read-only:hover { background: transparent; }
 
@@ -326,7 +333,7 @@ html[data-sidebar="closed"] .menu-btn { display: inline-grid; }
 
 .msg.user {
   max-width: min(40rem, 92%); padding: 0.65rem 1rem;
-  background: var(--raised); border-radius: 18px; border-bottom-right-radius: 6px;
+  background: var(--send-soft); border-radius: 18px; border-bottom-right-radius: 6px;
   white-space: pre-wrap;
 }
 
@@ -359,7 +366,7 @@ html[data-sidebar="closed"] .menu-btn { display: inline-grid; }
   background: var(--surface); white-space: pre; overflow-x: auto;
 }
 .msg pre code { padding: 0; background: none; color: var(--text); }
-.cite { color: var(--send); font-weight: 600; }
+.cite { display: inline-block; padding: 0 0.35em; border-radius: 0.5em; background: var(--send-soft); color: var(--send-hi); font-weight: 600; }
 
 /* Reasoning drawer (Deep Research) */
 
@@ -383,15 +390,15 @@ html[data-sidebar="closed"] .menu-btn { display: inline-grid; }
 .msg-row.streaming .msg-actions { visibility: hidden; }
 
 .copy-btn {
-  display: inline-flex; align-items: center; gap: 0.35rem;
-  height: 1.8rem; padding: 0 0.5rem; border-radius: 8px;
-  color: var(--faint); font-size: 0.76rem; font-weight: 550;
+  display: inline-grid; place-items: center;
+  width: 1.8rem; height: 1.8rem; border-radius: 8px;
+  color: var(--faint);
   transition: color 0.2s, background 0.2s;
 }
 .copy-btn:hover { color: var(--text); background: var(--track); }
 .copy-btn.copied { color: var(--send); }
 
-.copy-ico { position: relative; display: inline-block; width: 0.85rem; height: 0.85rem; }
+.copy-ico { position: relative; display: inline-block; width: 0.95rem; height: 0.95rem; }
 .copy-ico .ico { position: absolute; inset: 0; width: 100%; height: 100%; transition: opacity 0.25s, transform 0.4s var(--ease); }
 .copy-ico .ico-check { opacity: 0; transform: scale(0.5); }
 .copy-ico .ico-check path { stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset 0.45s ease 0.12s; }
@@ -401,9 +408,9 @@ html[data-sidebar="closed"] .menu-btn { display: inline-grid; }
 
 .scroll-fab {
   position: absolute; left: 50%; bottom: 0.8rem; z-index: 5;
-  display: inline-flex; align-items: center; gap: 0.3rem;
-  height: 2rem; padding: 0 0.8rem 0 0.6rem; border-radius: 999px;
-  background: var(--surface); font-size: 0.8rem; font-weight: 600; box-shadow: var(--shadow);
+  display: inline-grid; place-items: center;
+  width: 2.4rem; height: 2.4rem; padding: 0; border-radius: 50%;
+  background: var(--surface); box-shadow: var(--shadow);
   opacity: 0; transform: translate(-50%, 10px); pointer-events: none;
   transition: opacity 0.25s, transform 0.3s var(--ease);
 }
@@ -437,11 +444,12 @@ html[data-sidebar="closed"] .menu-btn { display: inline-grid; }
 /* The model and creativity pill: no outline, small type, blends with the background */
 .pill {
   display: inline-flex; align-items: center; gap: 0.25rem;
-  height: 1.9rem; padding: 0 0.5rem 0 0.55rem; border-radius: 8px;
-  font-size: 0.76rem; font-weight: 550; color: var(--muted); white-space: nowrap;
+  height: 1.9rem; padding: 0 0.5rem 0 0.55rem; border: 1px solid transparent; border-radius: 999px;
+  background: var(--send); font-size: 0.76rem; font-weight: 600; color: var(--send-ink); white-space: nowrap;
   transition: background 0.2s, color 0.2s;
 }
-.pill:hover { background: var(--track); color: var(--text); }
+.pill:hover { background: var(--send-hi); color: var(--send-ink); }
+.pill:active { border-color: var(--send-border); }
 .pill .chev { width: 0.8rem; height: 0.8rem; transition: transform 0.2s var(--ease); }
 .pill[aria-expanded="true"] .chev { transform: rotate(180deg); }
 
@@ -457,6 +465,7 @@ html[data-sidebar="closed"] .menu-btn { display: inline-grid; }
   padding: 0.5rem 0.6rem; border-radius: 10px; text-align: left;
 }
 .menu-item:hover, .menu-item:focus-visible { background: var(--track); }
+.menu-item[aria-checked="true"] { background: var(--send-soft); }
 .mi-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .mi-title { font-size: 0.86rem; font-weight: 600; }
 .mi-desc { font-size: 0.74rem; line-height: 1.4; color: var(--muted); }
@@ -474,13 +483,17 @@ html[data-sidebar="closed"] .menu-btn { display: inline-grid; }
 .mic-btn { color: var(--muted); background: transparent; }
 .mic-btn:hover { background: var(--track); color: var(--text); }
 .mic-btn.is-listening { color: var(--send); animation: pulse 1.2s ease-in-out infinite; }
-.stop-btn { background: var(--raised); color: var(--text); }
-.stop-btn:hover { background: var(--track); }
-.stop-btn:active, .send-btn:active:not(:disabled), .mic-btn:active { transform: scale(0.94); }
-.send-btn { background: var(--send); color: var(--send-ink); }
-.send-btn:hover:not(:disabled) { background: var(--send-hi); }
-.send-btn:disabled { background: var(--raised); color: var(--faint); cursor: default; }
-.ico-send, .send-btn .ico { width: 1.15rem; height: 1.15rem; stroke-width: 2.2; }
+.send-btn { background: transparent; color: var(--send); }
+.send-btn:hover:not(:disabled) { background: var(--send-soft); color: var(--send-hi); }
+.send-btn:active:not(:disabled) { border: 1px solid var(--send-border); transform: scale(0.94); }
+.send-btn:disabled { color: var(--faint); cursor: default; }
+.send-btn .sol-mark { width: 1.9rem; height: 1.9rem; }
+.send-btn.is-busy .sol-mark { transform: rotate(180deg) translateX(0.12rem); }
+.send-btn.is-busy .sol-orbit { animation: sol-orbit 1.25s linear infinite; }
+.send-btn.is-busy .sol-dot { animation: sol-dot 1.25s linear infinite; }
+@keyframes sol-orbit { to { transform: rotate(332deg); } }
+@keyframes sol-dot { to { transform: translateX(-50%) rotate(360deg) translateX(0); } }
+.send-btn:disabled .sol-orbit { opacity: 0.55; }
 
 .composer-foot { max-width: 48rem; margin: 0.45rem auto 0; text-align: center; font-size: 0.7rem; color: var(--faint); }
 
