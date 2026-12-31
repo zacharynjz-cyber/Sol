@@ -178,8 +178,22 @@ const html = document.documentElement;
 const mobileMedia = window.matchMedia("(max-width: 820px)");
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 const isMobileOrTablet =
-  /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
+  /iPad|iPhone|iPod|Android|Mobile|Tablet/i.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const WEBGPU_BOOTING_KEY = "solance.webgpu.booting";
+const WEBGPU_CRASHED_KEY = "solance.webgpu.crashed";
+const WEBGPU_CRASHED = (() => {
+  try {
+    if (sessionStorage.getItem(WEBGPU_BOOTING_KEY) === "1") {
+      sessionStorage.setItem(WEBGPU_CRASHED_KEY, "1");
+      sessionStorage.removeItem(WEBGPU_BOOTING_KEY);
+      return true;
+    }
+    return sessionStorage.getItem(WEBGPU_CRASHED_KEY) === "1";
+  } catch {
+    return false;
+  }
+})();
 
 const $ = (id) => document.getElementById(id);
 
@@ -542,6 +556,7 @@ let pendingRender = null;
 let prefetching = false;
 let gpuCheck = null;
 let wllamaModule = null;
+let webgpuFailed = WEBGPU_CRASHED;
 
 /* ---------- Chat storage ---------- */
 
@@ -1102,15 +1117,12 @@ async function onSubmit(event) {
   // A reply that has just been stopped may still be clearing.
   if (engineBusy) await waitForEngine();
 
-  if (!active || active.mode !== currentMode) {
-    toast(`${MODELS[currentMode].name} is loading. Send your message again when it’s ready.`);
-    ensureModel(currentMode);
-    return;
-  }
+  const engine = active?.mode === currentMode ? active : await ensureModel(currentMode);
+  if (!engine || engine.mode !== currentMode) return;
 
-  const turn = buildTurn(text, active.mode, referenceBlock());
+  const turn = buildTurn(text, engine.mode, referenceBlock());
   const prompt = toChatML(turn);
-  const limit = replyLimit(prompt, active);
+  const limit = replyLimit(prompt, engine);
 
   if (limit < MIN_REPLY_TOKENS) {
     toast("These reference documents are too long for this device. Shorten them or clear them.");
@@ -1431,7 +1443,7 @@ async function switchModel(mode) {
   renderHero();
   await waitForEngine();
   await releaseActive();
-  ensureModel(mode);
+  if (!isMobileOrTablet && !WEBGPU_CRASHED) ensureModel(mode);
 }
 
 /* ---------- Chat page: voice dictation ---------- */
@@ -1547,19 +1559,25 @@ function loadErrorText(err) {
 async function createWebGPU(mode, onProgress) {
   const { id, repo } = MODELS[mode].webgpu;
   const webllm = await import(WEBLLM_URL);
-  const llm = await webllm.CreateMLCEngine(id, {
-    appConfig: {
-      model_list: [{
-        model: `https://huggingface.co/${repo}`,
-        model_id: id,
-        model_lib: hfFile(repo, WEBGPU_LIB),
-        overrides: { context_window_size: N_CTX.webgpu },
-      }],
-    },
-    initProgressCallback: (report) => {
-      onProgress({ pct: Math.round((report.progress ?? 0) * 100) });
-    },
-  });
+  try { sessionStorage.setItem(WEBGPU_BOOTING_KEY, "1"); } catch { /* storage unavailable */ }
+  let llm;
+  try {
+    llm = await webllm.CreateMLCEngine(id, {
+      appConfig: {
+        model_list: [{
+          model: `https://huggingface.co/${repo}`,
+          model_id: id,
+          model_lib: hfFile(repo, WEBGPU_LIB),
+          overrides: { context_window_size: N_CTX.webgpu },
+        }],
+      },
+      initProgressCallback: (report) => {
+        onProgress({ pct: Math.round((report.progress ?? 0) * 100) });
+      },
+    });
+  } finally {
+    try { sessionStorage.removeItem(WEBGPU_BOOTING_KEY); } catch { /* storage unavailable */ }
+  }
   return {
     kind: "webgpu",
     handle: llm,
@@ -1733,12 +1751,14 @@ async function loadCpu(mode, onProgress) {
 
 // Creates an engine for a mode and marks it as downloaded. The engine is not kept by this function.
 async function createEngine(mode, onProgress) {
-  if (await webgpuAvailable()) {
+  if (!isMobileOrTablet && !webgpuFailed && await webgpuAvailable()) {
     try {
       const engine = await createWebGPU(mode, onProgress);
       store.set(readyKey(mode), "1");
       return engine;
     } catch (err) {
+      webgpuFailed = true;
+      try { sessionStorage.setItem(WEBGPU_CRASHED_KEY, "1"); } catch { /* storage unavailable */ }
       console.warn("[Sol] WebGPU could not start. Using the CPU model instead.", err);
     }
   }
@@ -1900,6 +1920,10 @@ async function runSetupDownloads() {
 
 function initSetup() {
   el.nameInput.value = readProfile().name || "";
+  const setupNote = $("setup-note");
+  if (setupNote && !isMobileOrTablet) {
+    setupNote.textContent = "Keep this page open until both models are ready. You can open Sol before then.";
+  }
 
   const check = () => {
     const result = checkName(el.nameInput.value);
@@ -1921,7 +1945,7 @@ function initSetup() {
 
   check();
   wireErrorDialog();
-  runSetupDownloads();
+  if (!isMobileOrTablet && !WEBGPU_CRASHED) runSetupDownloads();
 }
 
 /* ---------- Chat page: setup and events ---------- */
@@ -2015,7 +2039,7 @@ function initChat() {
 
   // Connection, tab and page changes
   window.addEventListener("online", () => {
-    if (!active && !loading) ensureModel(currentMode);
+    if (!isMobileOrTablet && !WEBGPU_CRASHED && !active && !loading) ensureModel(currentMode);
   });
   window.addEventListener("offline", () => {
     if (loading) {
@@ -2030,14 +2054,13 @@ function initChat() {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       saveDraft();
-    } else if (!active && !loading) {
+    } else if (!isMobileOrTablet && !WEBGPU_CRASHED && !active && !loading) {
       // Opening the tab again loads the current model in the background.
       ensureModel(currentMode);
     }
   });
 
-  // Load the current model in the background as the page opens.
-  ensureModel(currentMode);
+  if (!isMobileOrTablet && !WEBGPU_CRASHED) ensureModel(currentMode);
 }
 
 /* ---------- Settings page ---------- */
