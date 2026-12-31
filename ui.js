@@ -1117,10 +1117,276 @@ async function onSubmit(event) {
   beginTurn(text);  await streamReply(prompt, limit, turn);
 }
 
-// Streams one reply. It ends at the model's end marker, when Stop is pressed, or when a watchdog fires.
-  const prefix = engine.kind === "cpu" && engine.mode === "deep" ? DEEP_PREFIX : "";
+async function onSubmit(event) {
+  event.preventDefault();
+  const text = el.userInput.value.trim();
+  if (!text || replyBusy) return;
+
+  // Blocked words are answered with a grey note and never reach the model.
+  if (containsBlocked(text)) {
+    beginTurn(text);
+    addMessage("assistant", "", BLOCKED_REPLY);
+    finishTurn();
+    scrollToLatest(false);
+    return;
+  }
+
+  // Questions about Sol show the answer straight away.
+  if (SOL_QUESTION.test(text)) {
+    beginTurn(text);
+    addMessage("assistant", SOL_ANSWER);
+    finishTurn();
+    scrollToLatest(false);
+    return;
+  }
+
+  // A reply that has just been stopped may still be clearing.
+  if (engineBusy) await waitForEngine();
+
+  if (!active || active.mode !== currentMode) {
+    toast(`${MODELS[currentMode].name} is loading. Send your message again when it’s ready.`);
+    ensureModel(currentMode);
+    return;
+  }
+
+  const turn = buildTurn(text, active.mode, referenceBlock());
+  const prompt = toChatML(turn);
+  const limit = replyLimit(prompt, active);
+
+  if (limit < MIN_REPLY_TOKENS) {
+    toast("These reference documents are too long for this device. Shorten them or clear them.");
+    return;
+  }
+
+  beginTurn(text);
+  await streamReply(prompt, limit, turn);
+}
+
+
+// Streams one reply. It ends at the model's end marker,
+// when Stop is pressed, or when a watchdog fires.
+async function streamReply(prompt, limit, turn) {
   const engine = active;
-  const prefix = engine.mode === "deep" ? DEEP_PREFIX : "";
+  const prefix = engine.kind === "cpu" && engine.mode === "deep"
+    ? DEEP_PREFIX
+    : "";
+
+  const temp = Number(window.SOLANCE_SETTINGS.temp);
+  const { row, bubble } = addMessage("assistant", "");
+
+  row.classList.add("streaming");
+  replyBusy = true;
+  syncComposer();
+  scrollToLatest(false);
+
+  let latest = prefix;
+  let stopReason = null;
+  let failure = null;
+  let closed = false;
+  let job = null;
+  let tokens = 0;
+  let firstAt = 0;
+
+  const started = performance.now();
+  let lastAt = started;
+
+  let releaseStop;
+  const stopped = new Promise((resolve) => {
+    releaseStop = resolve;
+  });
+
+  const halt = (reason) => {
+    if (stopReason || closed) return;
+
+    stopReason = reason;
+    job?.stop();
+    releaseStop();
+  };
+
+  activeHalt = halt;
+
+  const onText = (generated) => {
+    if (closed || stopReason) return;
+
+    const now = performance.now();
+
+    if (!firstAt) firstAt = now;
+
+    lastAt = now;
+    tokens += 1;
+
+    const full = prefix + generated;
+    const cut = firstMarker(full);
+    const kept = cut === -1 ? full : full.slice(0, cut);
+
+    latest = engine.mode === "fast"
+      ? removeThinkBlocks(kept)
+      : kept;
+
+    queueRender(bubble, latest);
+
+    if (cut !== -1) halt("marker");
+  };
+
+  const watchdog = setInterval(() => {
+    const now = performance.now();
+
+    if (!firstAt && now - started > TIMEOUTS.firstToken) {
+      halt("stalled");
+    } else if (firstAt && now - lastAt > TIMEOUTS.stall) {
+      halt("stalled");
+    } else if (now - started > TIMEOUTS.maxReply) {
+      halt("slow");
+    }
+  }, 1000);
+
+  try {
+    job = startJob(engine, prompt, limit, temp, onText, turn);
+
+    trackEngine(job.done);
+
+    if (stopReason) job.stop();
+
+    await Promise.race([
+      job.done.then(noop, (err) => {
+        if (!stopReason) failure = err;
+      }),
+      stopped,
+    ]);
+  } catch (err) {
+    if (!stopReason) failure = err;
+  } finally {
+    closed = true;
+
+    clearInterval(watchdog);
+    cancelQueuedRender();
+
+    activeHalt = null;
+    row.classList.remove("streaming");
+
+    const seconds = (performance.now() - started) / 1000;
+    const decode = firstAt
+      ? (performance.now() - firstAt) / 1000
+      : 0;
+
+    const rate = decode > 0
+      ? (tokens / decode).toFixed(1)
+      : "0";
+
+    const wait = firstAt
+      ? ((firstAt - started) / 1000).toFixed(1)
+      : "none";
+
+    console.info(
+      `[Sol] ${MODELS[engine.mode].name}: ${tokens} tokens in ${seconds.toFixed(1)} s, ${rate} tokens/s, first word after ${wait} s. Stop: ${stopReason ?? "finished"}.`
+    );
+
+    const raw = finishRaw(latest, prefix);
+    const parts = splitThink(raw);
+
+    renderAssistant(
+      bubble,
+      raw,
+      replyNote(stopReason, failure, parts)
+    );
+
+    replyBusy = false;
+    finishTurn();
+  }
+}
+
+
+// The grey note at the end of a reply.
+function replyNote(stopReason, failure, parts) {
+  if (stopReason === "user") {
+    return "This response has been stopped.";
+  }
+
+  if (stopReason === "stalled") {
+    return "Sol stopped responding. Try again, or lower Tokens per message in Settings.";
+  }
+
+  if (stopReason === "slow") {
+    return "This reply took longer than four minutes, so it was stopped. Try a lower Tokens per message in Settings.";
+  }
+
+  if (failure) {
+    return `Sol couldn’t finish that reply. ${messageOf(failure)}`;
+  }
+
+  if (parts.answer) return "";
+
+  if (parts.hasThink) {
+    return "The reasoning ran out before an answer was written. Try a higher Tokens per message in Settings.";
+  }
+
+  return "No reply was produced. Try rephrasing.";
+}
+
+
+// Starts generation on whichever engine is loaded.
+// Both return a promise and a stop function.
+function startJob(engine, prompt, limit, temp, onText, turn) {
+  if (engine.kind === "webgpu") {
+    const llm = engine.handle;
+    let stopped = false;
+
+    const done = (async () => {
+      const stream = await llm.chat.completions.create({
+        messages: [
+          { role: "system", content: turn.system },
+          { role: "user", content: turn.user },
+        ],
+        stream: true,
+        max_tokens: limit,
+        temperature: temp,
+        top_p: 0.9,
+        frequency_penalty: 0.08,
+        stop: STOP_MARKERS,
+      });
+
+      let text = "";
+
+      for await (const chunk of stream) {
+        if (stopped) break;
+
+        text += chunk.choices?.[0]?.delta?.content ?? "";
+        onText(text);
+      }
+    })();
+
+    return {
+      done,
+      stop: () => {
+        stopped = true;
+        llm.interruptGenerate?.();
+      },
+    };
+  }
+
+  // CPU fallback.
+  const controller = new AbortController();
+
+  const done = engine.handle.createCompletion(prompt, {
+    nPredict: limit,
+    sampling: {
+      temp,
+      top_p: 0.9,
+      penalty_repeat: 1.08,
+    },
+    stopTokens: STOP_TOKENS,
+    abortSignal: controller.signal,
+    onNewToken: (_token, _piece, currentText) => onText(currentText),
+  });
+
+  return {
+    done,
+    stop: () => controller.abort(),
+  };
+}
+
+
+/* ---------- Chat page: the model and creativity menu ---------- */
   const temp = Number(window.SOLANCE_SETTINGS.temp);
   const { row, bubble } = addMessage("assistant", "");
   row.classList.add("streaming");
