@@ -115,14 +115,14 @@
         <details id="rag-panel" class="refs">
           <summary id="rag-toggle" class="refs-summary">
             <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /></svg>
-            <span>Reference documents</span>
+            <span>Sources and material</span>
             <span id="rag-count" class="refs-count">Off</span>
           </summary>
           <div class="refs-body">
-            <textarea id="rag-input" rows="5" spellcheck="false" aria-label="Reference documents"
-              placeholder="Paste notes or documents. Sol answers from them and cites them as [Doc 1], [Doc 2]. If you number them yourself, your numbers are kept."></textarea>
+            <textarea id="rag-input" rows="5" spellcheck="false" aria-label="Sources and material"
+              placeholder="Paste notes, sources, or material. Sol uses them for context and cites them inline as [Doc 1], [Doc 2]."></textarea>
             <div class="refs-foot">
-              <p class="hint">If the documents don’t contain the answer, Sol says so.</p>
+              <p class="hint">If your sources don’t contain the answer, Sol says so.</p>
               <button id="rag-clear" class="text-btn" type="button">Clear</button>
             </div>
           </div>
@@ -134,12 +134,13 @@
               placeholder="Ask Sol anything…" aria-label="Message Sol"></textarea>
 
             <div class="composer-bar">
-              <div class="picker">
+              <div class="picker" style="display:flex;align-items:center;gap:0.4rem">
                 <button id="picker-btn" class="pill" type="button" aria-haspopup="menu" aria-expanded="false">
                   <span id="picker-label">Fast · Low</span>
                   <svg class="ico chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
                 </button>
                 <div id="picker-menu" class="menu" role="menu" hidden></div>
+                <button id="websearch-btn" class="pill" type="button" aria-pressed="false" title="Search the web for sources">Web Search</button>
               </div>
 
               <div class="send-cluster">
@@ -154,7 +155,7 @@
           </div>
         </form>
 
-        <p class="composer-foot">Sol can make mistakes. Check important answers.</p>
+        <p class="composer-foot">Sol can make mistakes. Check important answers. <span id="websearch-status" role="status" aria-live="polite"></span></p>
       </div>
     </main>
   </div>
@@ -170,6 +171,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="ui.js?v=22"></script>
+  <script type="module" src="ui.js?v=23"></script>
 </body>
 </html>

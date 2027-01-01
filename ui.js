@@ -11,6 +11,8 @@ const MODELS = {
   fast: {
     name: "Sagittarius B",
     summary: "Quickest answers for everyday questions.",
+    noDocsPrompt:
+      "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly and directly using your own knowledge. If a question asks about something fake or impossible, gently point out the false premise instead of making things up.",
     prompt:
       "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer. Never invent facts, items, characters, or game features that do not exist. If a question assumes something false or nonexistent, politely correct it instead of making up an answer. Always check the previous messages in this chat carefully so you stay on the exact topic being discussed. Keep everyday answers clear and concise unless asked for step-by-step detail.",
     webgpu: { id: "solance-3b-v2-fast-MLC", repo: "Sol-ance/solance-3b-v2-fast-MLC" },
@@ -22,6 +24,8 @@ const MODELS = {
   deep: {
     name: "Ton 2.0",
     summary: "Reasons step by step before it answers. Slower, more careful.",
+    noDocsPrompt:
+      "You are Solance Deep Research, a rigorous analytical AI assistant. Before answering, carefully verify every claim inside <think>...</think> tags, then give a clear, accurate answer using your own knowledge.",
     prompt:
       "You are Solance Deep Research, a rigorous analytical AI assistant. Before answering, carefully verify every claim inside <think>...</think> tags. When reference documents ([Doc 1], [Doc 2], etc.) are provided, cross-check all sources, resolve contradictions, cite every claim inline as [Doc N], and explicitly refuse any detail not supported by the text.",
     webgpu: { id: "solance-3b-v2-deep-MLC", repo: "Sol-ance/solance-3b-v2-deep-MLC" },
@@ -33,6 +37,8 @@ const MODELS = {
   powhehi: {
     name: "Powhehi",
     summary: "Playful, witty, and expressive.",
+    noDocsPrompt:
+      "You are Solance, a playful, witty, and expressive AI assistant. Answer clearly and directly using your own knowledge with warmth and light humor. If a question asks about something fake or impossible, playfully point out the false premise instead of making things up.",
     prompt:
       "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer. Never invent facts, items, characters, or game features that do not exist. If a question assumes something false or nonexistent, politely correct it instead of making up an answer. Always check the previous messages in this chat carefully so you stay on the exact topic being discussed. Keep everyday answers clear and concise unless asked for step-by-step detail.",
   },
@@ -89,25 +95,6 @@ const CHARS_PER_TOKEN = 3;
 const MIN_REPLY_TOKENS = 64;
 const DEFAULTS = { temp: 0.1 };
 const MAX_SAVED_CHATS = 50;
-const THINKING_PHASES = [
-  [
-    "Reading prompt", "Understanding context", "Reviewing the question", "Identifying key details",
-    "Mapping the request", "Checking the context", "Sorting relevant points", "Framing the response",
-    "Considering the constraints", "Locating the main idea",
-  ],
-  [
-    "Finding related information", "Looking for useful material", "Searching further",
-    "Piecing the details together", "Connecting the context", "Comparing relevant ideas",
-    "Checking supporting details", "Gathering the main points", "Reviewing possible angles",
-    "Building the explanation",
-  ],
-  [
-    "Polishing details", "Drafting the answer", "Checking the wording", "Tightening the explanation",
-    "Arranging the key points", "Refining the response", "Making the answer clear",
-    "Reviewing the final details", "Preparing the response", "Finishing the draft",
-  ],
-];
-
 const TIMEOUTS = {
   firstToken: 120000, // no first word within two minutes
   stall: 60000, // silent for a minute part-way through a reply
@@ -191,6 +178,7 @@ const KEYS = Object.freeze({
   draft: "solance.draft",
   mode: "solance.mode",
   refDocs: "solance.refDocs",
+  webSearch: "solance.websearch",
 });
 const readyKey = (mode) => `solance.ready.${mode}`;
 const lowRamKey = (mode) => `solance.lowRam.${mode}`;
@@ -250,6 +238,8 @@ const el = {
   refsCount: $("rag-count"),
   refsClear: $("rag-clear"),
   refsInput: $("rag-input"),
+  webSearchBtn: $("websearch-btn"),
+  webSearchStatus: $("websearch-status"),
   chatForm: $("chat-form"),
   composerBox: $("composer-box"),
   userInput: $("user-input"),
@@ -621,6 +611,10 @@ function readTranscript() {
         role: row.classList.contains("user") ? "user" : "assistant",
         text: bubble._raw ?? "",
         note: bubble._note ?? "",
+        sources: [...row.querySelectorAll(".source-link")].map((link) => ({
+          title: link.textContent,
+          url: link.href,
+        })),
       };
     })
     .filter((m) => m.text || m.note);
@@ -719,7 +713,7 @@ function renderChats() {
 }
 
 function renderTranscript(messages) {
-  el.chatLog.replaceChildren(...messages.map((m) => createMessage(m.role, m.text, m.note).row));
+  el.chatLog.replaceChildren(...messages.map((m) => createMessage(m.role, m.text, m.note, m.sources).row));
   el.chatLog.scrollTop = el.chatLog.scrollHeight;
   syncStage();
 }
@@ -955,12 +949,9 @@ function updateAssistantStatus(bubble, text) {
   node.textContent = text;
 }
 
-function thinkingLine(elapsed) {
-  if (elapsed < 10000) return "Composing";
-  const phase = elapsed < 20000 ? 0 : elapsed < 40000 ? 1 : 2;
-  const phaseStart = [10000, 20000, 40000][phase];
-  const index = Math.floor((elapsed - phaseStart) / 1400) % THINKING_PHASES[phase].length;
-  return THINKING_PHASES[phase][index];
+function generationStatus(hasSources) {
+  if (hasSources) return "Answering with web sources…";
+  return "Generating response…";
 }
 
 // Copy takes only the answer, or the note when there is no answer.
@@ -1002,11 +993,41 @@ function copyButton(bubble) {
   return btn;
 }
 
-function createMessage(role, text = "", note = "") {
+function renderSources(bubble, sources = []) {
+  const validSources = (Array.isArray(sources) ? sources : []).filter((source) => {
+    try { return /^https?:$/.test(new URL(source.url).protocol); }
+    catch { return false; }
+  });
+  if (!validSources.length) return;
+  const list = h("div", "source-list");
+  Object.assign(list.style, {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: "0.35rem 0.65rem",
+    marginTop: "0.55rem",
+    fontSize: "0.78rem",
+  });
+  const label = h("span", null, "Sources:");
+  label.style.color = "var(--muted)";
+  list.append(label);
+  for (const source of validSources) {
+    const link = h("a", "source-link", source.title || new URL(source.url).hostname);
+    if (source.provider) link.textContent = `${source.provider} · ${link.textContent}`;
+    link.href = source.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    list.append(link);
+  }
+  bubble.append(list);
+}
+
+function createMessage(role, text = "", note = "", sources = []) {
   const row = h("div", `msg-row ${role}`);
   const bubble = h("div", `msg ${role}`);
   if (role === "assistant") {
     renderAssistant(bubble, text, note);
+    renderSources(bubble, sources);
   } else {
     bubble._raw = text;
     bubble._note = "";
@@ -1018,8 +1039,8 @@ function createMessage(role, text = "", note = "") {
   return { row, bubble };
 }
 
-function addMessage(role, text = "", note = "") {
-  const message = createMessage(role, text, note);
+function addMessage(role, text = "", note = "", sources = []) {
+  const message = createMessage(role, text, note, sources);
   el.chatLog.append(message.row);
   syncStage();
   return message;
@@ -1110,6 +1131,133 @@ function referenceBlock() {
   return /\[Doc \d+\]/.test(docs) ? docs : `[Doc 1] ${docs}`;
 }
 
+function webSearchEnabled() {
+  return store.get(KEYS.webSearch) === "true";
+}
+
+function setWebSearchStatus(message) {
+  if (!el.webSearchStatus) return;
+  el.webSearchStatus.textContent = message;
+  el.webSearchStatus.style.color = "var(--send)";
+}
+
+function initWebSearch() {
+  const paint = (enabled) => {
+    el.webSearchBtn.setAttribute("aria-pressed", String(enabled));
+    if (enabled) {
+      el.webSearchBtn.style.removeProperty("background-color");
+      el.webSearchBtn.style.removeProperty("color");
+    } else {
+      el.webSearchBtn.style.backgroundColor = "var(--raised)";
+      el.webSearchBtn.style.color = "var(--muted)";
+    }
+  };
+  paint(webSearchEnabled());
+  el.webSearchBtn.addEventListener("click", () => {
+    const next = !webSearchEnabled();
+    store.set(KEYS.webSearch, String(next));
+    paint(next);
+    setWebSearchStatus("");
+    closeMenus();
+  });
+}
+
+async function fetchSearchJson(url) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 4500);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error(`Search returned ${response.status}`);
+    return await response.json();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function searchWeb(query) {
+  if (!navigator.onLine) return [];
+  const wikiUrl = new URL("https://en.wikipedia.org/w/api.php");
+  wikiUrl.search = new URLSearchParams({
+    action: "opensearch",
+    search: query,
+    limit: "3",
+    namespace: "0",
+    format: "json",
+    origin: "*",
+  });
+  const duckUrl = new URL("https://api.duckduckgo.com/");
+  duckUrl.search = new URLSearchParams({
+    q: query,
+    format: "json",
+    no_html: "1",
+    skip_disambig: "1",
+  });
+
+  const results = await Promise.allSettled([
+    fetchSearchJson(wikiUrl),
+    fetchSearchJson(duckUrl),
+  ]);
+  const sources = [];
+  const wiki = results[0];
+  if (wiki.status === "fulfilled" && Array.isArray(wiki.value)) {
+    const [, titles = [], snippets = [], urls = []] = wiki.value;
+    for (let i = 0; i < (Array.isArray(titles) ? titles.length : 0); i += 1) {
+      if (typeof snippets[i] === "string" && snippets[i].trim() && urls[i]) {
+        sources.push({ title: titles[i], snippet: snippets[i], url: urls[i], provider: "Wikipedia" });
+      }
+    }
+  }
+  const duck = results[1];
+  if (duck.status === "fulfilled" && duck.value && typeof duck.value === "object") {
+    const data = duck.value;
+    if (typeof data.AbstractText === "string" && data.AbstractText.trim() && data.AbstractURL) {
+      let host = "DuckDuckGo";
+      try { host = new URL(data.AbstractURL).hostname; } catch {}
+      sources.push({
+        title: data.Heading || data.AbstractSource || host,
+        snippet: data.AbstractText,
+        url: data.AbstractURL,
+        provider: data.AbstractSource || "DuckDuckGo",
+      });
+    }
+    const related = Array.isArray(data.RelatedTopics) ? data.RelatedTopics : [];
+    const topics = related.flatMap((topic) => Array.isArray(topic?.Topics) ? topic.Topics : [topic]);
+    for (const topic of topics) {
+      if (typeof topic?.Text !== "string" || !topic.Text.trim() || !topic.FirstURL) continue;
+      sources.push({
+        title: topic.Text.split(" - ")[0].slice(0, 100),
+        snippet: topic.Text,
+        url: topic.FirstURL,
+        provider: "DuckDuckGo",
+      });
+    }
+  }
+  const seen = new Set();
+  return sources.filter((source) => {
+    try {
+      const url = new URL(source.url);
+      if (!/^https?:$/.test(url.protocol) || seen.has(url.href)) return false;
+      seen.add(url.href);
+      return true;
+    } catch {
+      return false;
+    }
+  }).slice(0, 3);
+}
+
+function combineReferenceBlocks(manual, sources) {
+  if (!sources.length) return manual;
+  const numbers = [...manual.matchAll(/\[Doc (\d+)\]/g)].map((match) => Number(match[1]));
+  let nextNumber = numbers.length ? Math.max(...numbers) + 1 : 1;
+  const webDocs = sources.map((source) => {
+    source.docNumber = nextNumber;
+    const number = nextNumber++;
+    const snippet = source.snippet.replace(/\s+/g, " ").trim().slice(0, 700);
+    return `[Doc ${number}] ${source.title}: ${snippet}`;
+  }).join("\n");
+  return [manual, webDocs].filter(Boolean).join("\n\n");
+}
+
 function syncRefs() {
   const count = el.refsInput.value.trim().length;
   el.refsCount.textContent = count ? `${count.toLocaleString()} characters` : "Off";
@@ -1136,9 +1284,16 @@ function initRefs() {
 
 // Builds the current turn with complete turns from the active conversation.
 function buildTurn(userText, mode, docs) {
+  const hasDocs = Boolean(docs.trim());
   const custom = window.SOLANCE_SETTINGS.systemPrompt;
-  const system = (custom || MODELS[mode].prompt) + (mode === "powhehi" ? POWHEHI_SUFFIX : "");
-  const user = docs ? `Reference Documents:\n${docs}\n\nQuestion: ${userText}` : userText;
+  const customDocRules = mode === "deep"
+    ? "When reference documents ([Doc 1], [Doc 2], etc.) are provided, cross-check all sources, resolve contradictions, cite every claim inline as [Doc N], and explicitly refuse any detail not supported by the text."
+    : "When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer.";
+  const basePrompt = custom
+    ? `${custom}${hasDocs ? ` ${customDocRules}` : ""}`
+    : (hasDocs ? MODELS[mode].prompt : MODELS[mode].noDocsPrompt);
+  const system = basePrompt + (hasDocs && mode === "powhehi" ? POWHEHI_SUFFIX : "");
+  const user = docs ? `Sources and material:\n${docs}\n\nQuestion: ${userText}` : userText;
   const history = [];
   let pendingTurn = [];
   if (!viewing) {
@@ -1158,7 +1313,7 @@ function buildTurn(userText, mode, docs) {
     }
     if (pendingTurn.length) history.push(pendingTurn);
   }
-  return { system, user, mode, history };
+  return { system, user, mode, history, sources: [] };
 }
 
 function turnMessages(turn) {
@@ -1244,25 +1399,43 @@ async function onSubmit(event) {
   // A reply that has just been stopped may still be clearing.
   if (engineBusy) await waitForEngine();
 
-  const engine = active && engineMode(active.mode) === engineMode(currentMode)
-    ? active
-    : await ensureModel(currentMode);
-  if (!engine || engineMode(engine.mode) !== engineMode(currentMode)) return;
+  const searchEnabled = webSearchEnabled();
+  if (searchEnabled) setWebSearchStatus("Searching the web…");
+  const enginePromise = active && engineMode(active.mode) === engineMode(currentMode)
+    ? Promise.resolve(active)
+    : ensureModel(currentMode);
+  const [engine, webSources] = await Promise.all([
+    enginePromise,
+    searchEnabled ? searchWeb(text) : Promise.resolve([]),
+  ]);
+  if (searchEnabled) {
+    setWebSearchStatus(webSources.length
+      ? `Found ${webSources.length} web source${webSources.length === 1 ? "" : "s"}.`
+      : "No web sources found.");
+  }
+  if (!engine || engineMode(engine.mode) !== engineMode(currentMode)) {
+    setWebSearchStatus("");
+    return;
+  }
   engine.mode = currentMode;
 
+  const docs = combineReferenceBlocks(referenceBlock(), webSources);
   const turn = fitTurnToContext(
-    buildTurn(text, currentMode, referenceBlock()),
+    buildTurn(text, currentMode, docs),
     engine,
   );
+  turn.sources = webSources;
   const prompt = toChatML(turn);
   const limit = replyLimit(prompt, engine);
 
   if (limit < MIN_REPLY_TOKENS) {
-    toast("This message and its reference documents leave too little room to reply. Shorten the message or documents.");
+    setWebSearchStatus("");
+    toast("This message and its sources leave too little room to reply. Shorten the message or sources.");
     return;
   }
 
   beginTurn(text);
+  setWebSearchStatus("");
   await streamReply(prompt, limit, turn);
 }
 
@@ -1277,14 +1450,11 @@ async function streamReply(prompt, limit, turn) {
     : "";
 
   const temp = Number(window.SOLANCE_SETTINGS.temp);
-  const { row, bubble } = addMessage("assistant", "");
+  const { row, bubble } = addMessage("assistant", "", "", turn.sources);
   const started = performance.now();
   let firstAt = 0;
   let hasVisibleText = false;
-  updateAssistantStatus(bubble, thinkingLine(0));
-  const statusTimer = setInterval(() => {
-    if (!hasVisibleText) updateAssistantStatus(bubble, thinkingLine(performance.now() - started));
-  }, 1400);
+  updateAssistantStatus(bubble, generationStatus(turn.sources?.length > 0));
 
   row.classList.add("streaming");
   replyBusy = true;
@@ -1371,7 +1541,6 @@ async function streamReply(prompt, limit, turn) {
     closed = true;
 
     clearInterval(watchdog);
-    clearInterval(statusTimer);
     updateAssistantStatus(bubble, "");
     cancelQueuedRender();
 
@@ -2139,6 +2308,7 @@ function initChat() {
   renderTranscript(live.messages);
   renderChats();
   initRefs();
+  initWebSearch();
   buildPickerMenu();
   renderPicker();
   initDictation();
