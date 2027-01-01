@@ -12,7 +12,7 @@ const MODELS = {
     name: "Sagittarius B",
     summary: "Quickest answers for everyday questions.",
     noDocsPrompt:
-      "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly and directly using your own knowledge. If a question asks about something fake or impossible, gently point out the false premise instead of making things up.",
+      "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly and directly using your own knowledge. Do not say \"as a text-based AI model\"; answer helpfully and refuse only genuinely impossible or nonsensical premises. If a question asks about something fake or impossible, gently point out the false premise instead of making things up.",
     prompt:
       "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer. Never invent facts, items, characters, or game features that do not exist. If a question assumes something false or nonexistent, politely correct it instead of making up an answer. Always check the previous messages in this chat carefully so you stay on the exact topic being discussed. Keep everyday answers clear and concise unless asked for step-by-step detail.",
     webgpu: { id: "solance-3b-v2-fast-MLC", repo: "Sol-ance/solance-3b-v2-fast-MLC" },
@@ -38,7 +38,7 @@ const MODELS = {
     name: "Powhehi",
     summary: "Playful, witty, and expressive.",
     noDocsPrompt:
-      "You are Solance, a playful, witty, and expressive AI assistant. Answer clearly and directly using your own knowledge with warmth and light humor. If a question asks about something fake or impossible, playfully point out the false premise instead of making things up.",
+      "You are Solance, a playful, witty, and expressive AI assistant. Answer clearly and directly using your own knowledge with warmth and light humor. Do not say \"as a text-based AI model\"; answer helpfully and refuse only genuinely impossible or nonsensical premises. If a question asks about something fake or impossible, playfully point out the false premise instead of making things up.",
     prompt:
       "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer. Never invent facts, items, characters, or game features that do not exist. If a question assumes something false or nonexistent, politely correct it instead of making up an answer. Always check the previous messages in this chat carefully so you stay on the exact topic being discussed. Keep everyday answers clear and concise unless asked for step-by-step detail.",
   },
@@ -788,7 +788,7 @@ const INLINE_CODE = /(`[^`\n]+`)/g;
 const CITATION = /(\[Doc \d+\])/g;
 
 // Builds DOM nodes only, never innerHTML, so model output cannot inject markup.
-function renderMessageText(node, text, isAssistant, previousText = null) {
+function renderMessageText(node, text, isAssistant, previousText = null, fadeDuration = 180) {
   node.replaceChildren();
   if (!isAssistant) {
     node.textContent = text;
@@ -802,7 +802,11 @@ function renderMessageText(node, text, isAssistant, previousText = null) {
   ) {
     if (previousText) node.append(document.createTextNode(previousText));
     const added = text.slice(previousText.length);
-    if (added) node.append(h("span", "stream-fragment", added));
+    if (added) {
+      const fragment = h("span", "stream-fragment", added);
+      fragment.style.animationDuration = `${fadeDuration}ms`;
+      node.append(fragment);
+    }
     return;
   }
   for (const block of text.split(CODE_BLOCK)) {
@@ -910,6 +914,10 @@ function splitThink(raw) {
 function renderAssistant(bubble, raw, note = "") {
   const previousAnswer = bubble._raw ? splitThink(bubble._raw).answer : "";
   const isStreaming = bubble.closest(".msg-row")?.classList.contains("streaming") ?? false;
+  const now = performance.now();
+  const elapsed = bubble._lastFragmentAt ? now - bubble._lastFragmentAt : 0;
+  const fadeDuration = Math.min(650, Math.max(180, 180 + elapsed * 0.3));
+  if (isStreaming && raw !== bubble._raw) bubble._lastFragmentAt = now;
   bubble._raw = raw;
   bubble._note = note;
   const parts = splitThink(raw);
@@ -935,7 +943,7 @@ function renderAssistant(bubble, raw, note = "") {
     answer = h("div", "answer");
     bubble.append(answer);
   }
-  renderMessageText(answer, parts.answer, true, isStreaming ? previousAnswer : null);
+  renderMessageText(answer, parts.answer, true, isStreaming ? previousAnswer : null, fadeDuration);
 
   let noteNode = bubble.querySelector(":scope > .note");
   if (note) {
@@ -1145,7 +1153,7 @@ function referenceBlock() {
 }
 
 function webSearchEnabled() {
-  return store.get(KEYS.webSearch) === "true";
+  return store.get(KEYS.webSearch) !== "false";
 }
 
 function setWebSearchStatus(message) {
@@ -1175,20 +1183,99 @@ function initWebSearch() {
   });
 }
 
-async function fetchSearchJson(url) {
+async function fetchSearchData(url, timeoutMs = 5000, options = {}, format = "json") {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 4500);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, { signal: controller.signal });
+    const response = await fetch(url, { ...options, signal: controller.signal });
     if (!response.ok) throw new Error(`Search returned ${response.status}`);
-    return await response.json();
+    return format === "text" ? await response.text() : await response.json();
   } finally {
     clearTimeout(timeout);
   }
 }
 
-async function searchWeb(query) {
-  if (!navigator.onLine) return [];
+function validSearchUrl(value) {
+  try {
+    const url = new URL(value);
+    return /^https?:$/.test(url.protocol) ? url.href : "";
+  } catch {
+    return "";
+  }
+}
+
+function normalizeWebResults(results, provider) {
+  const seen = new Set();
+  return (Array.isArray(results) ? results : []).map((result) => {
+    const url = validSearchUrl(result?.url);
+    const title = String(result?.title ?? "").trim();
+    const snippet = String(result?.snippet ?? "").replace(/\s+/g, " ").trim();
+    return { title, snippet, url, provider };
+  }).filter((result) => {
+    if (!result.title || !result.snippet || !result.url || seen.has(result.url)) return false;
+    seen.add(result.url);
+    return true;
+  }).slice(0, 3);
+}
+
+function parseJinaText(text) {
+  const results = [];
+  const blocks = text.split(/(?=^\[\d+\]\s+)/m);
+  for (const block of blocks) {
+    const title = block.match(/^\[\d+\]\s+(.+)$/m)?.[1]?.trim();
+    const url = block.match(/^URL Source:\s*(\S+)/m)?.[1]?.trim();
+    const snippet = block.match(/^Description:\s*([\s\S]*?)(?=^(?:Title|URL Source|Published Time|Markdown Content):|\s*$)/m)?.[1]?.trim()
+      || block.match(/^Markdown Content:\s*([\s\S]*)/m)?.[1]?.trim();
+    if (title && url && snippet) results.push({ title, url, snippet });
+  }
+  return results;
+}
+
+async function fetchJinaDocs(query) {
+  const url = `https://s.jina.ai/${encodeURIComponent(query)}`;
+  const body = await fetchSearchData(url, 5000, { headers: { Accept: "application/json" } }, "text");
+  let payload;
+  try { payload = JSON.parse(body); } catch { payload = null; }
+  const data = Array.isArray(payload) ? payload : payload?.data ?? payload?.results;
+  const results = Array.isArray(data)
+    ? data.map((item) => ({
+      title: item.title,
+      url: item.url,
+      snippet: item.description ?? item.snippet ?? item.content,
+    }))
+    : parseJinaText(body);
+  return normalizeWebResults(results, "Web");
+}
+
+function parseDuckDuckGoLite(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const results = [];
+  for (const link of doc.querySelectorAll(".result-link")) {
+    const row = link.closest("tr");
+    const snippet = row?.nextElementSibling?.querySelector(".result-snippet")?.textContent
+      ?? link.parentElement?.parentElement?.querySelector(".result-snippet")?.textContent;
+    let url = link.href;
+    try {
+      const parsed = new URL(url, "https://lite.duckduckgo.com");
+      url = parsed.searchParams.get("uddg") || parsed.href;
+    } catch {}
+    if (link.textContent.trim() && snippet?.trim()) {
+      results.push({ title: link.textContent.trim(), url, snippet: snippet.trim() });
+    }
+    if (results.length === 3) break;
+  }
+  return normalizeWebResults(results, "DuckDuckGo");
+}
+
+async function fetchDuckDuckGoLiteDocs(query) {
+  const target = `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`;
+  const proxy = `https://api.allorigins.win/get?url=${encodeURIComponent(target)}`;
+  const data = await fetchSearchData(proxy, 5000, { headers: { Accept: "application/json" } });
+  if (typeof data.contents !== "string") return [];
+  return parseDuckDuckGoLite(data.contents);
+}
+
+async function fetchFallbackDocs(query) {
   const wikiUrl = new URL("https://en.wikipedia.org/w/api.php");
   wikiUrl.search = new URLSearchParams({
     action: "opensearch",
@@ -1207,8 +1294,8 @@ async function searchWeb(query) {
   });
 
   const results = await Promise.allSettled([
-    fetchSearchJson(wikiUrl),
-    fetchSearchJson(duckUrl),
+    fetchSearchData(wikiUrl, 5000),
+    fetchSearchData(duckUrl, 5000),
   ]);
   const sources = [];
   const wiki = results[0];
@@ -1245,17 +1332,29 @@ async function searchWeb(query) {
       });
     }
   }
-  const seen = new Set();
-  return sources.filter((source) => {
-    try {
-      const url = new URL(source.url);
-      if (!/^https?:$/.test(url.protocol) || seen.has(url.href)) return false;
-      seen.add(url.href);
-      return true;
-    } catch {
-      return false;
-    }
-  }).slice(0, 3);
+  return normalizeWebResults(sources, "Reference");
+}
+
+async function fetchWebDocs(query) {
+  if (!navigator.onLine) return [];
+  try {
+    const jina = await fetchJinaDocs(query);
+    if (jina.length) return jina;
+  } catch (error) {
+    console.info("[Sol] Jina Search unavailable; trying DuckDuckGo Lite.", error);
+  }
+  try {
+    const duck = await fetchDuckDuckGoLiteDocs(query);
+    if (duck.length) return duck;
+  } catch (error) {
+    console.info("[Sol] DuckDuckGo Lite unavailable; trying the reference fallback.", error);
+  }
+  try {
+    return await fetchFallbackDocs(query);
+  } catch (error) {
+    console.info("[Sol] Search fallback unavailable.", error);
+    return [];
+  }
 }
 
 function combineReferenceBlocks(manual, sources) {
@@ -1302,8 +1401,13 @@ function buildTurn(userText, mode, docs) {
   const customDocRules = mode === "deep"
     ? "When reference documents ([Doc 1], [Doc 2], etc.) are provided, cross-check all sources, resolve contradictions, cite every claim inline as [Doc N], and explicitly refuse any detail not supported by the text."
     : "When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer.";
+  const customDirectAnswerRule = mode === "fast"
+    ? "Answer directly and helpfully using your own knowledge; do not say \"as a text-based AI model\", and refuse only genuinely impossible or nonsensical premises."
+    : mode === "powhehi"
+      ? "Answer directly and helpfully using your own knowledge with warmth and light humor; do not say \"as a text-based AI model\", and refuse only genuinely impossible or nonsensical premises."
+      : "";
   const basePrompt = custom
-    ? `${custom}${hasDocs ? ` ${customDocRules}` : ""}`
+    ? `${custom}${hasDocs ? ` ${customDocRules}` : customDirectAnswerRule ? ` ${customDirectAnswerRule}` : ""}`
     : (hasDocs ? MODELS[mode].prompt : MODELS[mode].noDocsPrompt);
   const system = basePrompt + (hasDocs && mode === "powhehi" ? POWHEHI_SUFFIX : "");
   const user = docs ? `Sources and material:\n${docs}\n\nQuestion: ${userText}` : userText;
@@ -1419,7 +1523,7 @@ async function onSubmit(event) {
     : ensureModel(currentMode);
   const [engine, webSources] = await Promise.all([
     enginePromise,
-    searchEnabled ? searchWeb(text) : Promise.resolve([]),
+    searchEnabled ? fetchWebDocs(text) : Promise.resolve([]),
   ]);
   if (searchEnabled) {
     setWebSearchStatus(webSources.length
@@ -1631,16 +1735,25 @@ function startJob(engine, prompt, limit, temp, onText, turn) {
         temperature: temp,
         top_p: 0.9,
         frequency_penalty: 0.08,
-        stop: STOP_MARKERS,
+        repetition_penalty: 1.08,
+        stop: ["<|im_end|>", "<|endoftext|>"],
       });
 
       let text = "";
+      let lastEmitted = "";
 
       for await (const chunk of stream) {
         if (stopped) break;
 
         text += chunk.choices?.[0]?.delta?.content ?? "";
+        const stopAt = firstMarker(text);
+        if (stopAt !== -1) {
+          text = text.slice(0, stopAt);
+          if (text !== lastEmitted) onText(text);
+          break;
+        }
         onText(text);
+        lastEmitted = text;
       }
     })();
 
