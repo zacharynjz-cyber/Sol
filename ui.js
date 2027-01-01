@@ -243,6 +243,11 @@ const el = {
   chatForm: $("chat-form"),
   composerBox: $("composer-box"),
   userInput: $("user-input"),
+  imageInput: $("image-input"),
+  imagePreview: $("image-preview"),
+  imagePreviewImg: $("image-preview-img"),
+  imageRemove: $("image-remove"),
+  cameraBtn: $("camera-btn"),
   pickerBtn: $("picker-btn"),
   pickerLabel: $("picker-label"),
   pickerMenu: $("picker-menu"),
@@ -276,6 +281,7 @@ const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 const round1 = (n) => Math.round(n * 10) / 10;
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const noop = () => {};
+try { void navigator.storage?.persist?.().catch(noop); } catch { /* storage unavailable */ }
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const nearestOption = (list, value) =>
@@ -573,6 +579,11 @@ let prefetching = false;
 let gpuCheck = null;
 let wllamaModule = null;
 let webgpuFailed = WEBGPU_CRASHED;
+let attachedImage = null;
+let attachedImageUrl = "";
+let tesseractWorkerPromise = null;
+let visionModelPromise = null;
+let preparingReply = false;
 
 /* ---------- Chat storage ---------- */
 
@@ -1043,12 +1054,33 @@ function renderSources(bubble, sources = []) {
   bubble.append(list);
 }
 
-function createMessage(role, text = "", note = "", sources = []) {
+function renderWebSourceStatus(row, sources, enabled, hasOtherDocs) {
+  if (!enabled) return;
+  const status = h("div", "web-result-status");
+  if (!sources.length) {
+    status.textContent = hasOtherDocs
+      ? "No live web results found — answering from provided material"
+      : "No live web results found — answering from memory";
+  } else {
+    status.append(h("span", null, `Found ${sources.length} web source${sources.length === 1 ? "" : "s"}`));
+    for (const source of sources) {
+      const link = h("a", "web-source-link", `${source.provider}: ${source.title}`);
+      link.href = source.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      status.append(link);
+    }
+  }
+  row.append(status);
+}
+
+function createMessage(role, text = "", note = "", sources = [], showWebStatus = false, hasOtherDocs = false) {
   const row = h("div", `msg-row ${role}`);
   const bubble = h("div", `msg ${role}`);
   if (role === "assistant") {
     renderAssistant(bubble, text, note);
     renderSources(bubble, sources);
+    renderWebSourceStatus(row, sources, showWebStatus, hasOtherDocs);
   } else {
     bubble._raw = text;
     bubble._note = "";
@@ -1060,8 +1092,8 @@ function createMessage(role, text = "", note = "", sources = []) {
   return { row, bubble };
 }
 
-function addMessage(role, text = "", note = "", sources = []) {
-  const message = createMessage(role, text, note, sources);
+function addMessage(role, text = "", note = "", sources = [], showWebStatus = false, hasOtherDocs = false) {
+  const message = createMessage(role, text, note, sources, showWebStatus, hasOtherDocs);
   el.chatLog.append(message.row);
   syncStage();
   return message;
@@ -1124,15 +1156,15 @@ function autoGrow() {
 
 // Shows Send or Stop, and keeps the share button in step with the conversation.
 function syncComposer() {
-  el.sendBtn.classList.toggle("is-busy", replyBusy);
-  el.sendBtn.disabled = !replyBusy && !el.userInput.value.trim();
-  el.sendBtn.setAttribute("aria-label", replyBusy ? "Stop generating" : "Send message");
-  el.sendBtn.title = replyBusy ? "Stop generating" : "Send message";
+  el.sendBtn.classList.toggle("is-busy", replyBusy || preparingReply);
+  el.sendBtn.disabled = !replyBusy && (preparingReply || (!el.userInput.value.trim() && !attachedImage));
+  el.sendBtn.setAttribute("aria-label", replyBusy ? "Stop generating" : preparingReply ? "Preparing reply" : "Send message");
+  el.sendBtn.title = replyBusy ? "Stop generating" : preparingReply ? "Preparing reply" : "Send message";
   if (el.sendBtn.dataset.icon !== "send") {
     el.sendBtn.innerHTML = ICON.send;
     el.sendBtn.dataset.icon = "send";
   }
-  el.composerBox.classList.toggle("is-busy", replyBusy);
+  el.composerBox.classList.toggle("is-busy", replyBusy || preparingReply);
   el.userInput.placeholder = viewing ? "Send a message to start a new chat" : "Ask Sol anything…";
   const hasMessages = viewing ? viewing.messages.length > 0 : el.chatLog.children.length > 0;
   el.shareBtn.disabled = !hasMessages;
@@ -1210,7 +1242,7 @@ function normalizeWebResults(results, provider) {
     const url = validSearchUrl(result?.url);
     const title = String(result?.title ?? "").trim();
     const snippet = String(result?.snippet ?? "").replace(/\s+/g, " ").trim();
-    return { title, snippet, url, provider };
+    return { title, snippet, url, provider: result.provider || provider };
   }).filter((result) => {
     if (!result.title || !result.snippet || !result.url || seen.has(result.url)) return false;
     seen.add(result.url);
@@ -1218,156 +1250,137 @@ function normalizeWebResults(results, provider) {
   }).slice(0, 3);
 }
 
-function parseJinaText(text) {
-  const results = [];
-  const blocks = text.split(/(?=^\[\d+\]\s+)/m);
-  for (const block of blocks) {
-    const title = block.match(/^\[\d+\]\s+(.+)$/m)?.[1]?.trim();
-    const url = block.match(/^URL Source:\s*(\S+)/m)?.[1]?.trim();
-    const snippet = block.match(/^Description:\s*([\s\S]*?)(?=^(?:Title|URL Source|Published Time|Markdown Content):|\s*$)/m)?.[1]?.trim()
-      || block.match(/^Markdown Content:\s*([\s\S]*)/m)?.[1]?.trim();
-    if (title && url && snippet) results.push({ title, url, snippet });
-  }
-  return results;
+async function fetchRedditDocs(query) {
+  const url = new URL("https://www.reddit.com/search.json");
+  url.search = new URLSearchParams({ q: query, limit: "3", sort: "relevance" });
+  const data = await fetchSearchData(url, 5000, { headers: { Accept: "application/json" } });
+  const children = Array.isArray(data?.data?.children) ? data.data.children : [];
+  return normalizeWebResults(children.map(({ data: post }) => ({
+    title: post?.title,
+    snippet: String(post?.selftext ?? "").slice(0, 350),
+    url: post?.permalink ? new URL(post.permalink, "https://www.reddit.com").href : "",
+    provider: post?.subreddit_name_prefixed || (post?.subreddit ? `r/${post.subreddit}` : "Reddit"),
+  })), "Reddit");
 }
 
-async function fetchJinaDocs(query) {
-  const url = `https://s.jina.ai/${encodeURIComponent(query)}`;
-  const body = await fetchSearchData(url, 5000, { headers: { Accept: "application/json" } }, "text");
-  let payload;
-  try { payload = JSON.parse(body); } catch { payload = null; }
-  const data = Array.isArray(payload) ? payload : payload?.data ?? payload?.results;
-  const results = Array.isArray(data)
-    ? data.map((item) => ({
-      title: item.title,
-      url: item.url,
-      snippet: item.description ?? item.snippet ?? item.content,
-    }))
-    : parseJinaText(body);
-  return normalizeWebResults(results, "Web");
-}
-
-function parseDuckDuckGoLite(html) {
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  const results = [];
-  for (const link of doc.querySelectorAll(".result-link")) {
-    const row = link.closest("tr");
-    const snippet = row?.nextElementSibling?.querySelector(".result-snippet")?.textContent
-      ?? link.parentElement?.parentElement?.querySelector(".result-snippet")?.textContent;
-    let url = link.href;
-    try {
-      const parsed = new URL(url, "https://lite.duckduckgo.com");
-      url = parsed.searchParams.get("uddg") || parsed.href;
-    } catch {}
-    if (link.textContent.trim() && snippet?.trim()) {
-      results.push({ title: link.textContent.trim(), url, snippet: snippet.trim() });
-    }
-    if (results.length === 3) break;
-  }
-  return normalizeWebResults(results, "DuckDuckGo");
-}
-
-async function fetchDuckDuckGoLiteDocs(query) {
-  const target = `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`;
-  const proxy = `https://api.allorigins.win/get?url=${encodeURIComponent(target)}`;
-  const data = await fetchSearchData(proxy, 5000, { headers: { Accept: "application/json" } });
-  if (typeof data.contents !== "string") return [];
-  return parseDuckDuckGoLite(data.contents);
-}
-
-async function fetchFallbackDocs(query) {
-  const wikiUrl = new URL("https://en.wikipedia.org/w/api.php");
-  wikiUrl.search = new URLSearchParams({
-    action: "opensearch",
-    search: query,
-    limit: "3",
-    namespace: "0",
+async function fetchWikipediaDocs(query) {
+  const url = new URL("https://en.wikipedia.org/w/api.php");
+  url.search = new URLSearchParams({
+    action: "query",
+    generator: "search",
+    gsrsearch: query,
+    gsrlimit: "2",
+    prop: "extracts",
+    exintro: "1",
+    explaintext: "1",
+    exchars: "450",
     format: "json",
     origin: "*",
   });
-  const duckUrl = new URL("https://api.duckduckgo.com/");
-  duckUrl.search = new URLSearchParams({
+  const data = await fetchSearchData(url, 5000);
+  const pages = Object.values(data?.query?.pages ?? {});
+  return normalizeWebResults(pages.map((page) => ({
+    title: page?.title,
+    snippet: page?.extract,
+    url: page?.pageid ? `https://en.wikipedia.org/?curid=${encodeURIComponent(page.pageid)}` : "",
+  })), "Wikipedia");
+}
+
+async function fetchFandomDocs(query) {
+  const url = new URL("https://www.fandom.com/api/v1/Search/List");
+  url.search = new URLSearchParams({ query, limit: "2" });
+  const data = await fetchSearchData(url, 5000);
+  const results = Array.isArray(data?.items) ? data.items
+    : Array.isArray(data?.results) ? data.results
+      : Array.isArray(data) ? data : [];
+  return normalizeWebResults(results.map((item) => ({
+    title: item?.title,
+    snippet: item?.excerpt ?? item?.snippet ?? item?.description,
+    url: item?.url,
+  })), "Fandom");
+}
+
+async function fetchBloxFandomDocs(query) {
+  const url = new URL("https://blox-fruits.fandom.com/api.php");
+  url.search = new URLSearchParams({
+    action: "query",
+    generator: "search",
+    gsrsearch: query,
+    gsrlimit: "2",
+    prop: "extracts",
+    exintro: "1",
+    explaintext: "1",
+    exchars: "450",
+    format: "json",
+    origin: "*",
+  });
+  const data = await fetchSearchData(url, 5000);
+  const pages = Object.values(data?.query?.pages ?? {});
+  return normalizeWebResults(pages.map((page) => ({
+    title: page?.title,
+    snippet: page?.extract,
+    url: page?.pageid
+      ? `https://blox-fruits.fandom.com/wiki/${encodeURIComponent(String(page.title).replace(/ /g, "_"))}`
+      : "",
+  })), "Blox Fruits Wiki");
+}
+
+async function fetchDuckDuckGoDocs(query) {
+  const url = new URL("https://api.duckduckgo.com/");
+  url.search = new URLSearchParams({
     q: query,
     format: "json",
     no_html: "1",
     skip_disambig: "1",
   });
-
-  const results = await Promise.allSettled([
-    fetchSearchData(wikiUrl, 5000),
-    fetchSearchData(duckUrl, 5000),
-  ]);
-  const sources = [];
-  const wiki = results[0];
-  if (wiki.status === "fulfilled" && Array.isArray(wiki.value)) {
-    const [, titles = [], snippets = [], urls = []] = wiki.value;
-    for (let i = 0; i < (Array.isArray(titles) ? titles.length : 0); i += 1) {
-      if (typeof snippets[i] === "string" && snippets[i].trim() && urls[i]) {
-        sources.push({ title: titles[i], snippet: snippets[i], url: urls[i], provider: "Wikipedia" });
-      }
+  const data = await fetchSearchData(url, 5000);
+  const results = [];
+  if (data?.AbstractText && data?.AbstractURL) {
+    results.push({
+      title: data.Heading || data.AbstractSource || "DuckDuckGo",
+      snippet: data.AbstractText,
+      url: data.AbstractURL,
+    });
+  }
+  const related = Array.isArray(data?.RelatedTopics) ? data.RelatedTopics : [];
+  for (const item of related.flatMap((topic) => Array.isArray(topic?.Topics) ? topic.Topics : [topic])) {
+    if (item?.Text && item?.FirstURL) {
+      results.push({ title: item.Text.split(" - ")[0].slice(0, 100), snippet: item.Text, url: item.FirstURL });
     }
   }
-  const duck = results[1];
-  if (duck.status === "fulfilled" && duck.value && typeof duck.value === "object") {
-    const data = duck.value;
-    if (typeof data.AbstractText === "string" && data.AbstractText.trim() && data.AbstractURL) {
-      let host = "DuckDuckGo";
-      try { host = new URL(data.AbstractURL).hostname; } catch {}
-      sources.push({
-        title: data.Heading || data.AbstractSource || host,
-        snippet: data.AbstractText,
-        url: data.AbstractURL,
-        provider: data.AbstractSource || "DuckDuckGo",
-      });
-    }
-    const related = Array.isArray(data.RelatedTopics) ? data.RelatedTopics : [];
-    const topics = related.flatMap((topic) => Array.isArray(topic?.Topics) ? topic.Topics : [topic]);
-    for (const topic of topics) {
-      if (typeof topic?.Text !== "string" || !topic.Text.trim() || !topic.FirstURL) continue;
-      sources.push({
-        title: topic.Text.split(" - ")[0].slice(0, 100),
-        snippet: topic.Text,
-        url: topic.FirstURL,
-        provider: "DuckDuckGo",
-      });
-    }
-  }
-  return normalizeWebResults(sources, "Reference");
+  return normalizeWebResults(results, "DuckDuckGo");
 }
 
 async function fetchWebDocs(query) {
   if (!navigator.onLine) return [];
-  try {
-    const jina = await fetchJinaDocs(query);
-    if (jina.length) return jina;
-  } catch (error) {
-    console.info("[Sol] Jina Search unavailable; trying DuckDuckGo Lite.", error);
-  }
-  try {
-    const duck = await fetchDuckDuckGoLiteDocs(query);
-    if (duck.length) return duck;
-  } catch (error) {
-    console.info("[Sol] DuckDuckGo Lite unavailable; trying the reference fallback.", error);
-  }
-  try {
-    return await fetchFallbackDocs(query);
-  } catch (error) {
-    console.info("[Sol] Search fallback unavailable.", error);
-    return [];
-  }
+  const requests = [
+    fetchRedditDocs(query),
+    fetchWikipediaDocs(query),
+    fetchFandomDocs(query),
+    fetchDuckDuckGoDocs(query),
+  ];
+  if (/\bblox\b/i.test(query)) requests.push(fetchBloxFandomDocs(query));
+  const results = await Promise.allSettled(requests);
+  const seen = new Set();
+  return results.flatMap((result) => result.status === "fulfilled" ? result.value : [])
+    .filter((source) => {
+      if (seen.has(source.url)) return false;
+      seen.add(source.url);
+      return true;
+    }).slice(0, 3);
 }
 
-function combineReferenceBlocks(manual, sources) {
-  if (!sources.length) return manual;
+function combineReferenceBlocks(manual, sources, cameraScan = "") {
   const numbers = [...manual.matchAll(/\[Doc (\d+)\]/g)].map((match) => Number(match[1]));
   let nextNumber = numbers.length ? Math.max(...numbers) + 1 : 1;
   const webDocs = sources.map((source) => {
     source.docNumber = nextNumber;
     const number = nextNumber++;
     const snippet = source.snippet.replace(/\s+/g, " ").trim().slice(0, 700);
-    return `[Doc ${number}] ${source.title}: ${snippet}`;
+    return `[Doc ${number}] ${source.title} (${source.provider}): ${snippet}`;
   }).join("\n");
-  return [manual, webDocs].filter(Boolean).join("\n\n");
+  const cameraDoc = cameraScan ? `[Doc ${nextNumber}] Camera Scan (Detected Objects & Text): ${cameraScan}` : "";
+  return [manual, webDocs, cameraDoc].filter(Boolean).join("\n\n");
 }
 
 function syncRefs() {
@@ -1401,6 +1414,9 @@ function buildTurn(userText, mode, docs) {
   const customDocRules = mode === "deep"
     ? "When reference documents ([Doc 1], [Doc 2], etc.) are provided, cross-check all sources, resolve contradictions, cite every claim inline as [Doc N], and explicitly refuse any detail not supported by the text."
     : "When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer.";
+  const cameraDocRules = docs.includes("Camera Scan (Detected Objects & Text)")
+    ? "For Camera Scan references, describe only objects detected above 50% confidence and recognized text. Do not infer visual details that the scan did not identify."
+    : "";
   const customDirectAnswerRule = mode === "fast"
     ? "Answer directly and helpfully using your own knowledge; do not say \"as a text-based AI model\", and refuse only genuinely impossible or nonsensical premises."
     : mode === "powhehi"
@@ -1409,7 +1425,8 @@ function buildTurn(userText, mode, docs) {
   const basePrompt = custom
     ? `${custom}${hasDocs ? ` ${customDocRules}` : customDirectAnswerRule ? ` ${customDirectAnswerRule}` : ""}`
     : (hasDocs ? MODELS[mode].prompt : MODELS[mode].noDocsPrompt);
-  const system = basePrompt + (hasDocs && mode === "powhehi" ? POWHEHI_SUFFIX : "");
+  const system = [basePrompt, cameraDocRules, hasDocs && mode === "powhehi" ? POWHEHI_SUFFIX : ""]
+    .filter(Boolean).join(" ");
   const user = docs ? `Sources and material:\n${docs}\n\nQuestion: ${userText}` : userText;
   const history = [];
   let pendingTurn = [];
@@ -1489,11 +1506,100 @@ function finishTurn() {
   updateScrollButton();
 }
 
+async function loadTesseractWorker() {
+  if (!tesseractWorkerPromise) {
+    tesseractWorkerPromise = import("https://cdn.jsdelivr.net/npm/tesseract.js@5/+esm")
+      .then(({ createWorker }) => createWorker("eng", 1, {
+        workerPath: "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/worker.min.js",
+        corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@5/tesseract-core-simd-lstm.wasm.js",
+        langPath: "https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng/4.0.0_best_int/",
+      }))
+      .catch((error) => {
+        tesseractWorkerPromise = null;
+        throw error;
+      });
+  }
+  return tesseractWorkerPromise;
+}
+
+async function loadVisionModel() {
+  if (!visionModelPromise) {
+    visionModelPromise = Promise.all([
+      import("https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/+esm"),
+      import("https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/+esm"),
+    ]).then(async ([tf, cocoSsd]) => {
+      await tf.ready();
+      return cocoSsd.load();
+    }).catch((error) => {
+      visionModelPromise = null;
+      throw error;
+    });
+  }
+  return visionModelPromise;
+}
+
+async function scanImage(file) {
+  const image = new Image();
+  const imageUrl = URL.createObjectURL(file);
+  try {
+    image.src = imageUrl;
+    await image.decode();
+    const scale = Math.min(1, 1280 / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+
+    const [worker, model] = await Promise.all([loadTesseractWorker(), loadVisionModel()]);
+    const [ocr, objects] = await Promise.all([
+      worker.recognize(canvas),
+      model.detect(canvas),
+    ]);
+    const recognizedText = String(ocr?.data?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 500);
+    const detectedObjects = objects
+      .filter((object) => object.score > 0.5)
+      .map((object) => `${object.class} (${Math.round(object.score * 100)}%)`);
+    return `Detected objects: ${detectedObjects.join(", ") || "none detected"}. Recognized text: ${recognizedText || "none found"}.`;
+  } finally {
+    URL.revokeObjectURL(imageUrl);
+  }
+}
+
+function clearAttachedImage() {
+  if (attachedImageUrl) URL.revokeObjectURL(attachedImageUrl);
+  attachedImage = null;
+  attachedImageUrl = "";
+  el.imagePreviewImg.removeAttribute("src");
+  el.imagePreview.hidden = true;
+  el.imageInput.value = "";
+  syncComposer();
+}
+
+function initCameraScan() {
+  el.cameraBtn.addEventListener("click", () => el.imageInput.click());
+  el.imageInput.addEventListener("change", () => {
+    const file = el.imageInput.files?.[0];
+    el.imageInput.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      toast("Choose an image to scan.");
+      return;
+    }
+    if (attachedImageUrl) URL.revokeObjectURL(attachedImageUrl);
+    attachedImage = file;
+    attachedImageUrl = URL.createObjectURL(file);
+    el.imagePreviewImg.src = attachedImageUrl;
+    el.imagePreview.hidden = false;
+    syncComposer();
+  });
+  el.imageRemove.addEventListener("click", clearAttachedImage);
+}
 
 async function onSubmit(event) {
   event.preventDefault();
-  const text = el.userInput.value.trim();
-  if (!text || replyBusy) return;
+  const image = attachedImage;
+  const text = el.userInput.value.trim() || (image ? "What is in this image?" : "");
+  if (!text || replyBusy || preparingReply) return;
 
   // Blocked words are answered with a grey note and never reach the model.
   if (containsBlocked(text)) {
@@ -1505,7 +1611,7 @@ async function onSubmit(event) {
   }
 
   // Questions about Sol show the answer straight away.
-  if (SOL_QUESTION.test(text)) {
+  if (!image && SOL_QUESTION.test(text)) {
     beginTurn(text);
     addMessage("assistant", SOL_ANSWER);
     finishTurn();
@@ -1514,6 +1620,8 @@ async function onSubmit(event) {
   }
 
   // A reply that has just been stopped may still be clearing.
+  preparingReply = true;
+  syncComposer();
   if (engineBusy) await waitForEngine();
 
   const searchEnabled = webSearchEnabled();
@@ -1521,10 +1629,22 @@ async function onSubmit(event) {
   const enginePromise = active && engineMode(active.mode) === engineMode(currentMode)
     ? Promise.resolve(active)
     : ensureModel(currentMode);
-  const [engine, webSources] = await Promise.all([
-    enginePromise,
-    searchEnabled ? fetchWebDocs(text) : Promise.resolve([]),
-  ]);
+  let engine;
+  let webSources;
+  let cameraScan;
+  try {
+    [engine, webSources, cameraScan] = await Promise.all([
+      enginePromise,
+      searchEnabled ? fetchWebDocs(text) : Promise.resolve([]),
+      image ? scanImage(image) : Promise.resolve(""),
+    ]);
+  } catch (error) {
+    setWebSearchStatus("");
+    preparingReply = false;
+    syncComposer();
+    toast(image ? `Camera scan failed: ${messageOf(error)}` : `Couldn’t prepare this reply: ${messageOf(error)}`);
+    return;
+  }
   if (searchEnabled) {
     setWebSearchStatus(webSources.length
       ? `Found ${webSources.length} web source${webSources.length === 1 ? "" : "s"}.`
@@ -1532,25 +1652,34 @@ async function onSubmit(event) {
   }
   if (!engine || engineMode(engine.mode) !== engineMode(currentMode)) {
     setWebSearchStatus("");
+    preparingReply = false;
+    syncComposer();
     return;
   }
   engine.mode = currentMode;
 
-  const docs = combineReferenceBlocks(referenceBlock(), webSources);
+  const manualDocs = referenceBlock();
+  const docs = combineReferenceBlocks(manualDocs, webSources, cameraScan);
   const turn = fitTurnToContext(
     buildTurn(text, currentMode, docs),
     engine,
   );
   turn.sources = webSources;
+  turn.searchEnabled = searchEnabled;
+  turn.hasOtherDocs = Boolean(manualDocs || cameraScan);
   const prompt = toChatML(turn);
   const limit = replyLimit(prompt, engine);
 
   if (limit < MIN_REPLY_TOKENS) {
     setWebSearchStatus("");
+    preparingReply = false;
+    syncComposer();
     toast("This message and its sources leave too little room to reply. Shorten the message or sources.");
     return;
   }
 
+  if (image && attachedImage === image) clearAttachedImage();
+  preparingReply = false;
   beginTurn(text);
   setWebSearchStatus("");
   await streamReply(prompt, limit, turn);
@@ -1567,7 +1696,7 @@ async function streamReply(prompt, limit, turn) {
     : "";
 
   const temp = Number(window.SOLANCE_SETTINGS.temp);
-  const { row, bubble } = addMessage("assistant", "", "", turn.sources);
+  const { row, bubble } = addMessage("assistant", "", "", turn.sources, turn.searchEnabled, turn.hasOtherDocs);
   const started = performance.now();
   let firstAt = 0;
   let hasVisibleText = false;
@@ -1731,29 +1860,50 @@ function startJob(engine, prompt, limit, temp, onText, turn) {
       const stream = await llm.chat.completions.create({
         messages: turnMessages(turn),
         stream: true,
-        max_tokens: limit,
+        max_tokens: Math.min(limit, engine.mode === "deep" ? 1200 : 768),
         temperature: temp,
         top_p: 0.9,
         frequency_penalty: 0.08,
-        repetition_penalty: 1.08,
-        stop: ["<|im_end|>", "<|endoftext|>"],
+        repetition_penalty: 1.1,
+        stop_token_ids: [151645, 151643],
+        stop: ["<|im_end|>", "<|endoftext|>", "<|im_start|>"],
       });
 
       let text = "";
       let lastEmitted = "";
+      let emptyChunks = 0;
 
       for await (const chunk of stream) {
         if (stopped) break;
 
-        text += chunk.choices?.[0]?.delta?.content ?? "";
+        const choice = chunk.choices?.[0];
+        const content = choice?.delta?.content;
+        if (typeof content !== "string" || !content) {
+          if (choice?.finish_reason) break;
+          emptyChunks += 1;
+          if (emptyChunks >= 3) break;
+          continue;
+        }
+        emptyChunks = 0;
+        text += content;
         const stopAt = firstMarker(text);
         if (stopAt !== -1) {
           text = text.slice(0, stopAt);
           if (text !== lastEmitted) onText(text);
           break;
         }
+        const boundary = Math.max(text.lastIndexOf(". "), text.lastIndexOf("! "), text.lastIndexOf("? "));
+        if (boundary !== -1) {
+          const tail = text.slice(boundary + 2).trim();
+          if (tail.length > 25 && !/\s/.test(tail) && (/[^\x20-\x7E]/.test(tail) || /(.{2,8})\1{3,}/i.test(tail))) {
+            text = text.slice(0, boundary + 1);
+            onText(text);
+            break;
+          }
+        }
         onText(text);
         lastEmitted = text;
+        if (choice?.finish_reason) break;
       }
     })();
 
@@ -2008,12 +2158,22 @@ async function createWebGPU(mode, onProgress) {
   const desktopModel = MODELS[engineMode(mode)].webgpu;
   const id = mobileModel?.model_id ?? desktopModel.id;
   const webllm = await import(WEBLLM_URL);
+  const cacheHit = await hasCachedWebGPUModel(id, desktopModel.repo);
   try { sessionStorage.setItem(WEBGPU_BOOTING_KEY, "1"); } catch { /* storage unavailable */ }
   let llm;
   try {
+    let previousPct = 0;
+    let previousAt = performance.now();
     const options = {
       initProgressCallback: (report) => {
-        onProgress({ pct: Math.round((report.progress ?? 0) * 100) });
+        const pct = Math.round((report.progress ?? 0) * 100);
+        const now = performance.now();
+        const reportText = String(report.text ?? "");
+        const cacheProgress = /loading model from cache/i.test(reportText)
+          || (cacheHit && pct - previousPct >= 10 && now - previousAt < 500);
+        previousPct = pct;
+        previousAt = now;
+        onProgress({ pct, text: cacheProgress ? "Loading from device cache..." : "" });
       },
     };
     if (mobileModel) {
@@ -2046,6 +2206,23 @@ async function createWebGPU(mode, onProgress) {
     lowRam: false,
     release: () => llm.unload(),
   };
+}
+
+async function hasCachedWebGPUModel(id, repo) {
+  if (typeof caches === "undefined") return false;
+  try {
+    const identifiers = [id.toLowerCase(), repo.toLowerCase(), repo.toLowerCase().replace("/", "%2f")];
+    for (const cacheName of await caches.keys()) {
+      const cache = await caches.open(cacheName);
+      for (const request of await cache.keys()) {
+        const url = request.url.toLowerCase();
+        if (identifiers.some((identifier) => url.includes(identifier))) return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 async function importWllama() {
@@ -2149,7 +2326,7 @@ async function cpuAttempt(attempt, threads, onProgress) {
     await engine.loadModelFromUrl(attempt.source, {
       n_ctx: attempt.nCtx,
       n_threads: threads,
-      useCache: !isMobileOrTablet,
+      useCache: false,
       ...MEMORY_OPTIONS,
       progressCallback: ({ loaded, total }) => {
         onProgress({ pct: total ? Math.round((loaded / total) * 100) : 0 });
@@ -2313,6 +2490,7 @@ async function loadInBackground(mode) {
   }
 
   let pct = 0;
+  let loadingFromCache = false;
   let lastProgress = performance.now();
   const watch = setInterval(() => {
     if (performance.now() - lastProgress > TIMEOUTS.downloadStall) {
@@ -2321,10 +2499,11 @@ async function loadInBackground(mode) {
   }, 5000);
 
   try {
-    const engine = await activate(mode, ({ pct: p }) => {
+    const engine = await activate(mode, ({ pct: p, text }) => {
       pct = p;
+      loadingFromCache ||= text === "Loading from device cache...";
       lastProgress = performance.now();
-      setStatus("loading", `Loading ${name}… ${p}%`, p);
+      setStatus("loading", loadingFromCache ? "Loading from device cache..." : `Loading ${name}… ${p}%`, p);
     });
     if (!engine) return null;
 
@@ -2382,7 +2561,8 @@ async function runSetupDownloads() {
     }
     setRow(row, "loading", "Starting…", 0);
     try {
-      const engine = await createEngine(mode, ({ pct }) => setRow(row, "loading", `${pct}%`, pct));
+      const engine = await createEngine(mode, ({ pct, text }) =>
+        setRow(row, "loading", text || `${pct}%`, pct));
       await engine.release();
       setRow(row, "ready", "Ready", 100);
     } catch (err) {
@@ -2438,6 +2618,7 @@ function initChat() {
   buildPickerMenu();
   renderPicker();
   initDictation();
+  initCameraScan();
   wireErrorDialog();
   setSidebar(html.dataset.sidebar === "open", { remember: false });
   syncComposer();
