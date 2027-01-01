@@ -103,7 +103,8 @@ input[type="text"], input[type="password"], textarea { font-size: 16px; } /* sto
 .logo.xl { width: 3.6rem; height: 3.6rem; }
 .logo.xl .sol-mark { width: 2.8rem; height: 2.8rem; }
 .logo.hero-logo { width: 4.2rem; height: 4.2rem; margin-bottom: 0.3rem; }
-.logo.hero-logo .sol-mark { width: 3.2rem; height: 3.2rem; }
+.logo.hero-logo .sol-mark { width: 3.2rem; height: 3.2rem; animation: hero-sol-float 4.5s ease-in-out infinite; }
+.logo.hero-logo .sol-orbit { animation: hero-sol-orbit 7s linear infinite; }
 
 .avatar {
   flex: none; display: grid; place-items: center;
@@ -343,6 +344,7 @@ html[data-sidebar="closed"] .menu-btn { display: inline-grid; }
 .msg.assistant { width: 100%; max-width: 100%; padding: 0.1rem 0 0; background: transparent; }
 
 .answer { white-space: pre-wrap; }
+.stream-fragment { animation: stream-fragment-in 180ms ease-out both; }
 
 .thinking-status {
   margin-bottom: 0.35rem; color: var(--faint); font-size: 0.84rem; font-style: italic;
@@ -638,6 +640,9 @@ textarea.box:focus { box-shadow: 0 0 0 3px var(--send-soft); }
 @keyframes fade-up { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 @keyframes caret { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
 @keyframes pop { from { opacity: 0; transform: translateY(6px) scale(0.98); } to { opacity: 1; transform: none; } }
+@keyframes hero-sol-float { 0%, 100% { transform: translateY(0) rotate(-3deg); } 50% { transform: translateY(-4px) rotate(3deg); } }
+@keyframes hero-sol-orbit { from { transform: rotate(-28deg); } to { transform: rotate(332deg); } }
+@keyframes stream-fragment-in { from { opacity: 0; } to { opacity: 1; } }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

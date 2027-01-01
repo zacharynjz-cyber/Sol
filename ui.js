@@ -788,10 +788,21 @@ const INLINE_CODE = /(`[^`\n]+`)/g;
 const CITATION = /(\[Doc \d+\])/g;
 
 // Builds DOM nodes only, never innerHTML, so model output cannot inject markup.
-function renderMessageText(node, text, isAssistant) {
+function renderMessageText(node, text, isAssistant, previousText = null) {
   node.replaceChildren();
   if (!isAssistant) {
     node.textContent = text;
+    return;
+  }
+  if (
+    previousText !== null &&
+    text.startsWith(previousText) &&
+    !text.includes("`") &&
+    !/\[Doc \d+\]/.test(text)
+  ) {
+    if (previousText) node.append(document.createTextNode(previousText));
+    const added = text.slice(previousText.length);
+    if (added) node.append(h("span", "stream-fragment", added));
     return;
   }
   for (const block of text.split(CODE_BLOCK)) {
@@ -897,6 +908,8 @@ function splitThink(raw) {
 // Shows an assistant reply. Reasoning sits in a drawer that is open while it streams and closes
 // when the answer starts. The note is the grey line that explains a stop or a failure.
 function renderAssistant(bubble, raw, note = "") {
+  const previousAnswer = bubble._raw ? splitThink(bubble._raw).answer : "";
+  const isStreaming = bubble.closest(".msg-row")?.classList.contains("streaming") ?? false;
   bubble._raw = raw;
   bubble._note = note;
   const parts = splitThink(raw);
@@ -922,7 +935,7 @@ function renderAssistant(bubble, raw, note = "") {
     answer = h("div", "answer");
     bubble.append(answer);
   }
-  renderMessageText(answer, parts.answer, true);
+  renderMessageText(answer, parts.answer, true, isStreaming ? previousAnswer : null);
 
   let noteNode = bubble.querySelector(":scope > .note");
   if (note) {
