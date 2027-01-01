@@ -45,8 +45,18 @@ const DOWNLOAD_MODES = ["fast", "deep"];
 const engineMode = (mode) => mode === "powhehi" ? "fast" : mode;
 const WEBGPU_LIB = "Qwen2.5-3B-Instruct-q4f16_1_cs1k-webgpu.wasm";
 const MOBILE_WEBGPU = {
-  id: "Qwen2.5-1.5B-Instruct-q4f16_1-MLC",
-  repo: "mlc-ai/Qwen2.5-1.5B-Instruct-q4f16_1-MLC",
+  fast: {
+    model: "https://huggingface.co",
+    model_id: "solance-1.5b-v2-fast-q4f16_1-MLC",
+    model_lib: "https://huggingface.co",
+    context_window_size: 2048,
+  },
+  deep: {
+    model: "https://huggingface.co",
+    model_id: "solance-1.5b-v2-deep-q4f16_1-MLC",
+    model_lib: "https://huggingface.co",
+    context_window_size: 2048,
+  },
 };
 const WEBLLM_URL = "https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm/+esm";
 
@@ -1699,10 +1709,9 @@ function loadErrorText(err) {
 }
 
 async function createWebGPU(mode, onProgress) {
-  const model = isMobileOrTablet && engineMode(mode) === "fast"
-    ? MOBILE_WEBGPU
-    : MODELS[engineMode(mode)].webgpu;
-  const { id, repo } = model;
+  const mobileModel = isMobileOrTablet ? MOBILE_WEBGPU[engineMode(mode)] : null;
+  const desktopModel = MODELS[engineMode(mode)].webgpu;
+  const id = mobileModel?.model_id ?? desktopModel.id;
   const webllm = await import(WEBLLM_URL);
   try { sessionStorage.setItem(WEBGPU_BOOTING_KEY, "1"); } catch { /* storage unavailable */ }
   let llm;
@@ -1712,23 +1721,21 @@ async function createWebGPU(mode, onProgress) {
         onProgress({ pct: Math.round((report.progress ?? 0) * 100) });
       },
     };
-    if (isMobileOrTablet && engineMode(mode) === "fast") {
-      const mobileModel = webllm.prebuiltAppConfig?.model_list
-        ?.find((record) => record.model_id === id);
-      if (!mobileModel) throw new EngineError("create", "The mobile WebGPU model is not in this WebLLM build.");
+    if (mobileModel) {
       options.appConfig = {
-        ...webllm.prebuiltAppConfig,
         model_list: [{
-          ...mobileModel,
-          overrides: { ...mobileModel.overrides, context_window_size: N_CTX_MOBILE },
+          model: mobileModel.model,
+          model_id: mobileModel.model_id,
+          model_lib: mobileModel.model_lib,
+          overrides: { context_window_size: mobileModel.context_window_size },
         }],
       };
     } else {
       options.appConfig = {
         model_list: [{
-          model: `https://huggingface.co/${repo}`,
+          model: `https://huggingface.co/${desktopModel.repo}`,
           model_id: id,
-          model_lib: hfFile(repo, WEBGPU_LIB),
+          model_lib: hfFile(desktopModel.repo, WEBGPU_LIB),
           overrides: { context_window_size: N_CTX.webgpu },
         }],
       };
@@ -1740,7 +1747,7 @@ async function createWebGPU(mode, onProgress) {
   return {
     kind: "webgpu",
     handle: llm,
-    nCtx: isMobileOrTablet && engineMode(mode) === "fast" ? N_CTX_MOBILE : N_CTX.webgpu,
+    nCtx: mobileModel ? N_CTX_MOBILE : N_CTX.webgpu,
     lowRam: false,
     release: () => llm.unload(),
   };
@@ -1917,8 +1924,8 @@ async function loadCpu(mode, onProgress) {
 
 // Creates an engine for a mode and marks it as downloaded. The engine is not kept by this function.
 async function createEngine(mode, onProgress) {
-  const mobileFast = isMobileOrTablet && engineMode(mode) === "fast";
-  if (!webgpuFailed && (mobileFast || !isMobileOrTablet) && await webgpuAvailable()) {
+  const mobileWebGPU = isMobileOrTablet && Boolean(MOBILE_WEBGPU[engineMode(mode)]);
+  if (!webgpuFailed && (mobileWebGPU || !isMobileOrTablet) && await webgpuAvailable()) {
     try {
       const engine = await createWebGPU(mode, onProgress);
       store.set(modelReadyKey(mode), "1");
