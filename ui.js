@@ -1215,7 +1215,7 @@ function initWebSearch() {
   });
 }
 
-async function fetchSearchData(url, timeoutMs = 5000, options = {}, format = "json") {
+async function fetchSearchData(url, timeoutMs = 2200, options = {}, format = "json") {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -1242,7 +1242,7 @@ function normalizeWebResults(results, provider) {
     const url = validSearchUrl(result?.url);
     const title = String(result?.title ?? "").trim();
     const snippet = String(result?.snippet ?? "").replace(/\s+/g, " ").trim();
-    return { title, snippet, url, provider: result.provider || provider };
+    return { title, snippet, url, provider: result?.provider || provider };
   }).filter((result) => {
     if (!result.title || !result.snippet || !result.url || seen.has(result.url)) return false;
     seen.add(result.url);
@@ -1250,59 +1250,55 @@ function normalizeWebResults(results, provider) {
   }).slice(0, 3);
 }
 
-async function fetchRedditDocs(query) {
-  const url = new URL("https://www.reddit.com/search.json");
-  url.search = new URLSearchParams({ q: query, limit: "3", sort: "relevance" });
-  const data = await fetchSearchData(url, 5000, { headers: { Accept: "application/json" } });
-  const children = Array.isArray(data?.data?.children) ? data.data.children : [];
-  return normalizeWebResults(children.map(({ data: post }) => ({
-    title: post?.title,
-    snippet: String(post?.selftext ?? "").slice(0, 350),
-    url: post?.permalink ? new URL(post.permalink, "https://www.reddit.com").href : "",
-    provider: post?.subreddit_name_prefixed || (post?.subreddit ? `r/${post.subreddit}` : "Reddit"),
-  })), "Reddit");
+const WIKIPEDIA_STOPWORDS = new Set([
+  "what", "best", "most", "good", "from", "with", "that", "this", "when", "where",
+  "which", "will", "does", "have", "about", "into", "your", "there", "their", "they",
+]);
+
+function meaningfulQueryWords(query) {
+  return String(query).toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu)
+    ?.filter((word) => word.length >= 4 && !WIKIPEDIA_STOPWORDS.has(word)) ?? [];
 }
 
-async function fetchWikipediaDocs(query) {
-  const url = new URL("https://en.wikipedia.org/w/api.php");
-  url.search = new URLSearchParams({
-    action: "query",
-    generator: "search",
-    gsrsearch: query,
-    gsrlimit: "2",
-    prop: "extracts",
-    exintro: "1",
-    explaintext: "1",
-    exchars: "450",
-    format: "json",
-    origin: "*",
-  });
-  const data = await fetchSearchData(url, 5000);
-  const pages = Object.values(data?.query?.pages ?? {});
-  return normalizeWebResults(pages.map((page) => ({
-    title: page?.title,
-    snippet: page?.extract,
-    url: page?.pageid ? `https://en.wikipedia.org/?curid=${encodeURIComponent(page.pageid)}` : "",
-  })), "Wikipedia");
+async function fetchSearxDocs(host, query) {
+  const url = `https://${host}/search?q=${encodeURIComponent(query)}&format=json`;
+  const data = await fetchSearchData(url);
+  const results = Array.isArray(data.results) ? data.results : [];
+  const docs = normalizeWebResults(results.map((result) => ({
+    title: result.title,
+    url: result.url,
+    snippet: result.content,
+  })), "Web");
+  if (!docs.length) throw new Error(`${host} returned no search results`);
+  return docs;
 }
 
 async function fetchFandomDocs(query) {
-  const url = new URL("https://www.fandom.com/api/v1/Search/List");
-  url.search = new URLSearchParams({ query, limit: "2" });
-  const data = await fetchSearchData(url, 5000);
-  const results = Array.isArray(data?.items) ? data.items
-    : Array.isArray(data?.results) ? data.results
-      : Array.isArray(data) ? data : [];
-  return normalizeWebResults(results.map((item) => ({
-    title: item?.title,
-    snippet: item?.excerpt ?? item?.snippet ?? item?.description,
-    url: item?.url,
+  const gamingTerms = /\b(?:blox|roblox|minecraft|genshin|pokemon|pokémon|wiki|game|gaming|anime|fortnite|terraria|zelda|manga)\b/i;
+  if (!gamingTerms.test(query)) return [];
+  const params = new URLSearchParams({
+    action: "query",
+    list: "search",
+    srsearch: query,
+    srlimit: /\bblox\b/i.test(query) ? "3" : "2",
+    format: "json",
+    origin: "*",
+  });
+  const data = await fetchSearchData(`https://www.fandom.com/api.php?${params}`);
+  const matches = data?.query?.search;
+  if (!Array.isArray(matches)) return [];
+  return normalizeWebResults(matches.map((result) => ({
+    title: result.title,
+    url: `https://www.fandom.com/wiki/${encodeURIComponent(result.title.replace(/ /g, "_"))}`,
+    snippet: result.snippet?.replace(/<[^>]*>/g, " ") || result.title,
+    provider: "Fandom",
   })), "Fandom");
 }
 
-async function fetchBloxFandomDocs(query) {
-  const url = new URL("https://blox-fruits.fandom.com/api.php");
-  url.search = new URLSearchParams({
+async function fetchWikipediaDocs(query) {
+  const queryWords = meaningfulQueryWords(query);
+  if (!queryWords.length) return [];
+  const params = new URLSearchParams({
     action: "query",
     generator: "search",
     gsrsearch: query,
@@ -1310,64 +1306,44 @@ async function fetchBloxFandomDocs(query) {
     prop: "extracts",
     exintro: "1",
     explaintext: "1",
-    exchars: "450",
+    exchars: "240",
     format: "json",
     origin: "*",
   });
-  const data = await fetchSearchData(url, 5000);
+  const data = await fetchSearchData(`https://en.wikipedia.org/w/api.php?${params}`);
   const pages = Object.values(data?.query?.pages ?? {});
-  return normalizeWebResults(pages.map((page) => ({
-    title: page?.title,
-    snippet: page?.extract,
-    url: page?.pageid
-      ? `https://blox-fruits.fandom.com/wiki/${encodeURIComponent(String(page.title).replace(/ /g, "_"))}`
-      : "",
-  })), "Blox Fruits Wiki");
-}
-
-async function fetchDuckDuckGoDocs(query) {
-  const url = new URL("https://api.duckduckgo.com/");
-  url.search = new URLSearchParams({
-    q: query,
-    format: "json",
-    no_html: "1",
-    skip_disambig: "1",
+  const matches = pages.filter((page) => {
+    const title = String(page.title ?? "").toLocaleLowerCase();
+    return queryWords.some((word) => title.includes(word));
   });
-  const data = await fetchSearchData(url, 5000);
-  const results = [];
-  if (data?.AbstractText && data?.AbstractURL) {
-    results.push({
-      title: data.Heading || data.AbstractSource || "DuckDuckGo",
-      snippet: data.AbstractText,
-      url: data.AbstractURL,
-    });
-  }
-  const related = Array.isArray(data?.RelatedTopics) ? data.RelatedTopics : [];
-  for (const item of related.flatMap((topic) => Array.isArray(topic?.Topics) ? topic.Topics : [topic])) {
-    if (item?.Text && item?.FirstURL) {
-      results.push({ title: item.Text.split(" - ")[0].slice(0, 100), snippet: item.Text, url: item.FirstURL });
-    }
-  }
-  return normalizeWebResults(results, "DuckDuckGo");
+  return normalizeWebResults(matches.map((page) => ({
+    title: page.title,
+    url: `https://en.wikipedia.org/wiki/${encodeURIComponent(String(page.title).replace(/ /g, "_"))}`,
+    snippet: page.extract,
+    provider: "Wikipedia",
+  })), "Wikipedia");
 }
 
 async function fetchWebDocs(query) {
   if (!navigator.onLine) return [];
-  const requests = [
-    fetchRedditDocs(query),
-    fetchWikipediaDocs(query),
-    fetchFandomDocs(query),
-    fetchDuckDuckGoDocs(query),
-  ];
-  if (/\bblox\b/i.test(query)) requests.push(fetchBloxFandomDocs(query));
-  const results = await Promise.allSettled(requests);
-  const seen = new Set();
-  return results.flatMap((result) => result.status === "fulfilled" ? result.value : [])
-    .filter((source) => {
-      if (seen.has(source.url)) return false;
-      seen.add(source.url);
-      return true;
-    }).slice(0, 3);
+  const searxRace = Promise.any([
+    fetchSearxDocs("priv.au", query),
+    fetchSearxDocs("searx.be", query),
+  ]).catch((error) => {
+    console.info("[Sol] SearXNG endpoints returned no usable results.", error);
+    return [];
+  });
+  const fandom = fetchFandomDocs(query).catch((error) => {
+    console.info("[Sol] Fandom search unavailable.", error);
+    return [];
+  });
+  const wikipedia = fetchWikipediaDocs(query).catch((error) => {
+    console.info("[Sol] Wikipedia search unavailable.", error);
+    return [];
+  });
+
+  const [webResults, fandomResults, wikiResults] = await Promise.all([searxRace, fandom, wikipedia]);
+  return normalizeWebResults([...webResults, ...fandomResults, ...wikiResults], "Web");
 }
 
 function combineReferenceBlocks(manual, sources, cameraScan = "") {
@@ -1376,7 +1352,7 @@ function combineReferenceBlocks(manual, sources, cameraScan = "") {
   const webDocs = sources.map((source) => {
     source.docNumber = nextNumber;
     const number = nextNumber++;
-    const snippet = source.snippet.replace(/\s+/g, " ").trim().slice(0, 700);
+    const snippet = source.snippet.replace(/\s+/g, " ").trim().slice(0, 220);
     return `[Doc ${number}] ${source.title} (${source.provider}): ${snippet}`;
   }).join("\n");
   const cameraDoc = cameraScan ? `[Doc ${nextNumber}] Camera Scan (Detected Objects & Text): ${cameraScan}` : "";
