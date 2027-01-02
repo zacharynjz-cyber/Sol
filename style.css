@@ -342,6 +342,7 @@ html[data-sidebar="closed"] .menu-btn { display: inline-grid; }
 .web-source-link:hover { color: var(--send-hi); }
 
 .msg { font-size: 0.98rem; line-height: 1.65; overflow-wrap: anywhere; }
+.msg .scan-thumb { display: block; max-width: 220px; max-height: 220px; width: auto; height: auto; border-radius: 12px; object-fit: cover; margin-bottom: 6px; }
 
 .msg.user {
   max-width: min(40rem, 92%); padding: 0.65rem 1rem;
@@ -475,6 +476,8 @@ html[data-sidebar="closed"] .menu-btn { display: inline-grid; }
 .pill:active { border-color: var(--send-border); }
 .pill .chev { width: 0.8rem; height: 0.8rem; transition: transform 0.2s var(--ease); }
 .pill[aria-expanded="true"] .chev { transform: rotate(180deg); }
+#picker-btn, #scan-btn { outline: none; border: 0; }
+#picker-label { white-space: nowrap; }
 
 .menu {
   position: absolute; left: 0; bottom: calc(100% + 0.4rem); z-index: 20;
@@ -654,12 +657,10 @@ textarea.box:focus { box-shadow: 0 0 0 3px var(--send-soft); }
 
 @media (max-width: 600px) {
   .composer-bar { gap: 6px; }
-  #picker-btn, #websearch-btn, #scan-btn {
+  #picker-btn, #websearch-btn {
     height: auto; min-height: 32px; padding: 5px 8px;
-    font-size: 12px; border-radius: 999px; white-space: nowrap;
+    font-size: 11px; border-radius: 999px; white-space: nowrap;
   }
-  #picker-btn { max-width: 118px; min-width: 0; overflow: hidden; }
-  #picker-label { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .send-btn { width: 32px; height: 32px; }
 }
 

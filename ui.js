@@ -314,9 +314,20 @@ const store = {
     try { return JSON.parse(raw); } catch { return fallback; }
   },
   setJSON(key, value) {
-    store.set(key, JSON.stringify(value));
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch {
+      return false;
+    }
   },
 };
+
+// Saved chats keep their photo thumbnails. If storage is full, the photos are dropped so the text still saves.
+const withoutPhotos = (value) => JSON.parse(JSON.stringify(value, (key, item) => (key === "image" ? undefined : item)));
+function saveWithPhotos(key, value) {
+  if (!store.setJSON(key, value)) store.setJSON(key, withoutPhotos(value));
+}
 
 // Static markup only. User content never goes into these strings.
 const ICON = {
@@ -591,7 +602,7 @@ const readChats = () => {
   const list = store.getJSON(KEYS.chats, []);
   return Array.isArray(list) ? list : [];
 };
-const writeChats = (list) => store.setJSON(KEYS.chats, list);
+const writeChats = (list) => saveWithPhotos(KEYS.chats, list);
 
 // A short title from the first few words of the first message.
 function autoTitle(text) {
@@ -622,6 +633,7 @@ function readTranscript() {
         role: row.classList.contains("user") ? "user" : "assistant",
         text: bubble._raw ?? "",
         note: bubble._note ?? "",
+        ...(bubble._image ? { image: bubble._image } : {}),
         sources: [...row.querySelectorAll(".source-link")].map((link) => ({
           title: link.textContent,
           url: link.href,
@@ -636,7 +648,7 @@ function saveDraft() {
   if (viewing) return;
   live.messages = readTranscript();
   if (live.messages.length && !live.date) live.date = Date.now();
-  if (live.messages.length || live.title) store.setJSON(KEYS.draft, live);
+  if (live.messages.length || live.title) saveWithPhotos(KEYS.draft, live);
   else store.remove(KEYS.draft);
 }
 
@@ -724,7 +736,7 @@ function renderChats() {
 }
 
 function renderTranscript(messages) {
-  el.chatLog.replaceChildren(...messages.map((m) => createMessage(m.role, m.text, m.note, m.sources).row));
+  el.chatLog.replaceChildren(...messages.map((m) => createMessage(m.role, m.text, m.note, m.sources, false, false, m.image || "").row));
   el.chatLog.scrollTop = el.chatLog.scrollHeight;
   syncStage();
 }
@@ -1065,7 +1077,7 @@ function renderWebSourceStatus(row, sources, enabled, hasOtherDocs) {
   row.append(status);
 }
 
-function createMessage(role, text = "", note = "", sources = [], showWebStatus = false, hasOtherDocs = false) {
+function createMessage(role, text = "", note = "", sources = [], showWebStatus = false, hasOtherDocs = false, image = "") {
   const row = h("div", `msg-row ${role}`);
   const bubble = h("div", `msg ${role}`);
   if (role === "assistant") {
@@ -1075,7 +1087,14 @@ function createMessage(role, text = "", note = "", sources = [], showWebStatus =
   } else {
     bubble._raw = text;
     bubble._note = "";
-    bubble.textContent = text;
+    bubble._image = image;
+    if (image) {
+      const photo = h("img", "scan-thumb");
+      photo.src = image;
+      photo.alt = "Photo sent with this message";
+      bubble.append(photo);
+    }
+    bubble.append(document.createTextNode(text));
   }
   const actions = h("div", "msg-actions");
   actions.append(copyButton(bubble));
@@ -1083,8 +1102,8 @@ function createMessage(role, text = "", note = "", sources = [], showWebStatus =
   return { row, bubble };
 }
 
-function addMessage(role, text = "", note = "", sources = [], showWebStatus = false, hasOtherDocs = false) {
-  const message = createMessage(role, text, note, sources, showWebStatus, hasOtherDocs);
+function addMessage(role, text = "", note = "", sources = [], showWebStatus = false, hasOtherDocs = false, image = "") {
+  const message = createMessage(role, text, note, sources, showWebStatus, hasOtherDocs, image);
   el.chatLog.append(message.row);
   syncStage();
   return message;
@@ -1217,7 +1236,7 @@ function initWebSearch() {
   });
 }
 
-const AUTO_SEARCH_PATTERN = /\b(latest|current|today|news|price|stock|weather|score|update|patch|release|who won|2025|2026|2027|blox fruits|minecraft)\b/i;
+const AUTO_SEARCH_PATTERN = /\b(latest|current|currently|today|news|price|weather|score|release date|who won|search|2025|2026|2027)\b/i;
 // True for questions about live data or a wiki topic, which should search the web.
 function shouldAutoEnableSearch(promptText) {
   return AUTO_SEARCH_PATTERN.test(String(promptText ?? ""));
@@ -1244,7 +1263,7 @@ function validSearchUrl(value) {
   }
 }
 
-function normalizeWebResults(results, provider) {
+function normalizeWebResults(results, provider, limit = 3) {
   const seen = new Set();
   return (Array.isArray(results) ? results : []).map((result) => {
     const url = validSearchUrl(result?.url);
@@ -1255,7 +1274,7 @@ function normalizeWebResults(results, provider) {
     if (!result.title || !result.snippet || !result.url || seen.has(result.url)) return false;
     seen.add(result.url);
     return true;
-  }).slice(0, 3);
+  }).slice(0, limit);
 }
 
 const WIKIPEDIA_STOPWORDS = new Set([
@@ -1270,40 +1289,6 @@ function meaningfulQueryWords(query) {
 
 // Every source is CORS-open (origin=* or a CORS JSON API), so the browser queries it directly.
 // The sources run together, each gets a 3500ms budget, and a source that fails is skipped.
-
-// MediaWiki search snippets from one wiki's CORS-open API.
-async function fetchMediaWikiSearch(apiBase, articleBase, query, provider) {
-  const params = new URLSearchParams({
-    action: "query",
-    list: "search",
-    srsearch: query,
-    srlimit: "3",
-    format: "json",
-    origin: "*",
-  });
-  const data = await fetchSearchData(`${apiBase}?${params}`, 3500);
-  const matches = Array.isArray(data?.query?.search) ? data.query.search : [];
-  return normalizeWebResults(matches.map((result) => ({
-    title: result.title,
-    url: `${articleBase}/${encodeURIComponent(String(result.title).replace(/ /g, "_"))}`,
-    snippet: String(result.snippet ?? "").replace(/<[^>]*>/g, " ") || result.title,
-    provider,
-  })), provider);
-}
-
-// Fandom sub-wikis, queried only when the question names the game.
-async function fetchFandomDocs(query) {
-  const jobs = [];
-  if (/\bblox\b/i.test(query)) {
-    jobs.push(fetchMediaWikiSearch("https://blox-fruits.fandom.com/api.php", "https://blox-fruits.fandom.com/wiki", query, "Fandom"));
-  }
-  if (/\bminecraft\b/i.test(query)) {
-    jobs.push(fetchMediaWikiSearch("https://minecraft.wiki/api.php", "https://minecraft.wiki/w", query, "Minecraft Wiki"));
-  }
-  if (!jobs.length) return [];
-  const settled = await Promise.allSettled(jobs);
-  return settled.flatMap((result) => (result.status === "fulfilled" ? result.value : []));
-}
 
 async function fetchWikipediaDocs(query) {
   const queryWords = meaningfulQueryWords(query);
@@ -1360,10 +1345,25 @@ async function fetchDuckDuckGoDocs(query) {
   return normalizeWebResults(docs.map((doc) => ({ ...doc, provider: "DuckDuckGo" })), "DuckDuckGo");
 }
 
+// The full-web Cloudflare Worker is the primary source. Wikipedia and DuckDuckGo run alongside it,
+// so a slow or failed worker still leaves results.
+const WEB_SEARCH_WORKER = "https://green-mouse-b332.slowcuberr.workers.dev";
+
+async function fetchWorkerDocs(query) {
+  const data = await fetchSearchData(`${WEB_SEARCH_WORKER}?q=${encodeURIComponent(query)}`, 4000);
+  const results = Array.isArray(data) ? data : Array.isArray(data?.results) ? data.results : [];
+  return normalizeWebResults(results.map((result) => ({
+    title: result?.title,
+    url: result?.url,
+    snippet: result?.snippet ?? result?.description ?? result?.content,
+    provider: result?.provider,
+  })), "Web", 4);
+}
+
 async function fetchWebDocs(query) {
   if (!navigator.onLine) return [];
   const sources = [
-    ["Fandom and Minecraft Wiki", fetchFandomDocs(query)],
+    ["Cloudflare worker", fetchWorkerDocs(query)],
     ["Wikipedia", fetchWikipediaDocs(query)],
     ["DuckDuckGo", fetchDuckDuckGoDocs(query)],
   ];
@@ -1373,7 +1373,7 @@ async function fetchWebDocs(query) {
     console.info(`[Sol] ${sources[index][0]} search unavailable.`, result.reason);
     return [];
   });
-  return normalizeWebResults(docs, "Web");
+  return normalizeWebResults(docs, "Web", 4);
 }
 
 function combineReferenceBlocks(manual, sources, cameraScan = "") {
@@ -1493,7 +1493,7 @@ function replyLimit(prompt, engine) {
 /* ---------- Chat page: sending ---------- */
 
 // Starts a turn: opens a new chat if a saved one is on screen, then shows the question.
-function beginTurn(text) {
+function beginTurn(text, image = "") {
   if (viewing) startNewChat({ keepInput: true });
   if (!live.title) {
     live.title = autoTitle(text);
@@ -1501,7 +1501,7 @@ function beginTurn(text) {
   }
   el.userInput.value = "";
   autoGrow();
-  addMessage("user", text);
+  addMessage("user", text, "", [], false, false, image);
   syncComposer();
 }
 
@@ -1535,7 +1535,7 @@ async function loadVisionModel() {
       import("https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/+esm"),
     ]).then(async ([tf, cocoSsd]) => {
       await tf.ready();
-      return cocoSsd.load();
+      return cocoSsd.load({ base: "lite_mobilenet_v2" });
     }).catch((error) => {
       visionModelPromise = null;
       throw error;
@@ -1544,28 +1544,77 @@ async function loadVisionModel() {
   return visionModelPromise;
 }
 
+const SCAN_MAX_SIDE = 640;
+const THUMB_MAX_SIDE = 320;
+const SCAN_TIMEOUT_MS = 8000;
+
+// Rejects if the work takes longer than ms, so a slow model never holds up a reply.
+function withTimeout(promise, ms, label) {
+  let timer;
+  const limit = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} took too long`)), ms);
+  });
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+}
+
+// Copies the image onto a canvas whose longest edge is at most maxSide.
+function scaledCanvas(image, maxSide) {
+  const scale = Math.min(1, maxSide / Math.max(image.naturalWidth, image.naturalHeight));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+// Encodes the canvas as a JPEG (quality 0.8) and decodes it again for the models.
+async function jpegForScan(canvas) {
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.8));
+  if (!blob) return canvas;
+  const url = URL.createObjectURL(blob);
+  try {
+    const decoded = new Image();
+    decoded.src = url;
+    await decoded.decode();
+    return decoded;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+// Starts loading both scan models as soon as a photo is chosen, while the person is still typing.
+function preloadScanModels() {
+  loadTesseractWorker().catch(() => {});
+  loadVisionModel().catch(() => {});
+}
+
+// Returns the text for the model and a small thumbnail for the chat bubble.
 async function scanImage(file) {
-  const image = new Image();
   const imageUrl = URL.createObjectURL(file);
   try {
-    image.src = imageUrl;
-    await image.decode();
-    const scale = Math.min(1, 1280 / Math.max(image.naturalWidth, image.naturalHeight));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-    canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+    const source = new Image();
+    source.src = imageUrl;
+    await source.decode();
+    const scanSource = await jpegForScan(scaledCanvas(source, SCAN_MAX_SIDE));
+    const thumb = scaledCanvas(source, THUMB_MAX_SIDE).toDataURL("image/jpeg", 0.75);
 
-    const [worker, model] = await Promise.all([loadTesseractWorker(), loadVisionModel()]);
-    const [ocr, objects] = await Promise.all([
-      worker.recognize(canvas),
-      model.detect(canvas),
+    // Both models run together. Each has its own time cap, and a failure only drops its own part.
+    const [ocr, objects] = await Promise.allSettled([
+      withTimeout(loadTesseractWorker().then((worker) => worker.recognize(scanSource)), SCAN_TIMEOUT_MS, "Text scan"),
+      withTimeout(loadVisionModel().then((model) => model.detect(scanSource)), SCAN_TIMEOUT_MS, "Object scan"),
     ]);
-    const recognizedText = String(ocr?.data?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 500);
-    const detectedObjects = objects
-      .filter((object) => object.score > 0.5)
-      .map((object) => `${object.class} (${Math.round(object.score * 100)}%)`);
-    return `Detected objects: ${detectedObjects.join(", ") || "none detected"}. Recognized text: ${recognizedText || "none found"}.`;
+    if (ocr.status === "rejected") console.info("[Sol] Text scan unavailable.", ocr.reason);
+    if (objects.status === "rejected") console.info("[Sol] Object scan unavailable.", objects.reason);
+    const recognizedText = ocr.status === "fulfilled"
+      ? String(ocr.value?.data?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 500)
+      : "";
+    const detectedObjects = objects.status === "fulfilled"
+      ? objects.value
+        .filter((object) => object.score > 0.5)
+        .map((object) => `${object.class} (${Math.round(object.score * 100)}%)`)
+      : [];
+    const summary = `Detected objects: ${detectedObjects.join(", ") || "none detected"}. Recognized text: ${recognizedText || "none found"}.`;
+    return { summary, thumb };
   } finally {
     URL.revokeObjectURL(imageUrl);
   }
@@ -1596,6 +1645,7 @@ function initCameraScan() {
     attachedImageUrl = URL.createObjectURL(file);
     el.imagePreviewImg.src = attachedImageUrl;
     el.imagePreview.hidden = false;
+    preloadScanModels();
     syncComposer();
   });
   el.imageRemove.addEventListener("click", clearAttachedImage);
@@ -1638,17 +1688,18 @@ async function onSubmit(event) {
     paintWebSearch(true);
   }
   if (searchEnabled) setWebSearchStatus("Searching the web…");
+  else if (image) setWebSearchStatus("Scanning photo…");
   const enginePromise = active && engineMode(active.mode) === engineMode(currentMode)
     ? Promise.resolve(active)
     : ensureModel(currentMode);
   let engine;
   let webSources;
-  let cameraScan;
+  let scan = null;
   try {
-    [engine, webSources, cameraScan] = await Promise.all([
+    [engine, webSources, scan] = await Promise.all([
       enginePromise,
       searchEnabled ? fetchWebDocs(text) : Promise.resolve([]),
-      image ? scanImage(image) : Promise.resolve(""),
+      image ? scanImage(image) : Promise.resolve(null),
     ]);
   } catch (error) {
     setWebSearchStatus("");
@@ -1657,6 +1708,8 @@ async function onSubmit(event) {
     toast(image ? `Camera scan failed: ${messageOf(error)}` : `Couldn’t prepare this reply: ${messageOf(error)}`);
     return;
   }
+  const cameraScan = scan?.summary ?? "";
+  const photoThumb = scan?.thumb ?? "";
   if (searchEnabled) {
     setWebSearchStatus(webSources.length
       ? `Found ${webSources.length} web source${webSources.length === 1 ? "" : "s"}.`
@@ -1692,7 +1745,7 @@ async function onSubmit(event) {
 
   if (image && attachedImage === image) clearAttachedImage();
   preparingReply = false;
-  beginTurn(text);
+  beginTurn(text, photoThumb);
   setWebSearchStatus("");
   await streamReply(prompt, limit, turn);
 }
