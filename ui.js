@@ -799,25 +799,15 @@ const INLINE_CODE = /(`[^`\n]+`)/g;
 const CITATION = /(\[Doc \d+\])/g;
 
 // Builds DOM nodes only, never innerHTML, so model output cannot inject markup.
-function renderMessageText(node, text, isAssistant, previousText = null, fadeDuration = 180) {
+function renderMessageText(node, text, isAssistant, streamingPlain = false) {
   node.replaceChildren();
   if (!isAssistant) {
     node.textContent = text;
     return;
   }
-  if (
-    previousText !== null &&
-    text.startsWith(previousText) &&
-    !text.includes("`") &&
-    !/\[Doc \d+\]/.test(text)
-  ) {
-    if (previousText) node.append(document.createTextNode(previousText));
-    const added = text.slice(previousText.length);
-    if (added) {
-      const fragment = h("span", "stream-fragment", added);
-      fragment.style.animationDuration = `${fadeDuration}ms`;
-      node.append(fragment);
-    }
+  // Plain streamed text stays one text node, so the browser paints it without per-fragment nodes.
+  if (streamingPlain && !text.includes("`") && !/\[Doc \d+\]/.test(text)) {
+    node.textContent = text;
     return;
   }
   for (const block of text.split(CODE_BLOCK)) {
@@ -883,6 +873,7 @@ function renderMessageText(node, text, isAssistant, previousText = null, fadeDur
 function cleanModelText(raw) {
   let text = String(raw ?? "");
   for (const marker of STOP_MARKERS) text = text.split(marker).join("");
+  text = text.replace(/\[iVardoc\]|<\/?source>/g, "");
   return text.replace(/<\|[^|>\n]*$/, "");
 }
 
@@ -923,12 +914,7 @@ function splitThink(raw) {
 // Shows an assistant reply. Reasoning sits in a drawer that is open while it streams and closes
 // when the answer starts. The note is the grey line that explains a stop or a failure.
 function renderAssistant(bubble, raw, note = "") {
-  const previousAnswer = bubble._raw ? splitThink(bubble._raw).answer : "";
   const isStreaming = bubble.closest(".msg-row")?.classList.contains("streaming") ?? false;
-  const now = performance.now();
-  const elapsed = bubble._lastFragmentAt ? now - bubble._lastFragmentAt : 0;
-  const fadeDuration = Math.min(650, Math.max(180, 180 + elapsed * 0.3));
-  if (isStreaming && raw !== bubble._raw) bubble._lastFragmentAt = now;
   bubble._raw = raw;
   bubble._note = note;
   const parts = splitThink(raw);
@@ -954,7 +940,7 @@ function renderAssistant(bubble, raw, note = "") {
     answer = h("div", "answer");
     bubble.append(answer);
   }
-  renderMessageText(answer, parts.answer, true, isStreaming ? previousAnswer : null, fadeDuration);
+  renderMessageText(answer, parts.answer, true, isStreaming);
 
   let noteNode = bubble.querySelector(":scope > .note");
   if (note) {
@@ -1184,8 +1170,9 @@ function referenceBlock() {
   return /\[Doc \d+\]/.test(docs) ? docs : `[Doc 1] ${docs}`;
 }
 
+// Off unless the person has turned it on, so replies start streaming with no network wait.
 function webSearchEnabled() {
-  return store.get(KEYS.webSearch) !== "false";
+  return store.get(KEYS.webSearch) === "true";
 }
 
 function setWebSearchStatus(message) {
@@ -1195,18 +1182,20 @@ function setWebSearchStatus(message) {
 }
 
 function initWebSearch() {
+  const button = el.webSearchBtn;
+  if (!button) return;
   const paint = (enabled) => {
-    el.webSearchBtn.setAttribute("aria-pressed", String(enabled));
+    button.setAttribute("aria-pressed", String(enabled));
     if (enabled) {
-      el.webSearchBtn.style.removeProperty("background-color");
-      el.webSearchBtn.style.removeProperty("color");
+      button.style.removeProperty("background-color");
+      button.style.removeProperty("color");
     } else {
-      el.webSearchBtn.style.backgroundColor = "var(--raised)";
-      el.webSearchBtn.style.color = "var(--muted)";
+      button.style.backgroundColor = "var(--raised)";
+      button.style.color = "var(--muted)";
     }
   };
   paint(webSearchEnabled());
-  el.webSearchBtn.addEventListener("click", () => {
+  button.addEventListener("click", () => {
     const next = !webSearchEnabled();
     store.set(KEYS.webSearch, String(next));
     paint(next);
@@ -1215,7 +1204,7 @@ function initWebSearch() {
   });
 }
 
-async function fetchSearchData(url, timeoutMs = 2200, options = {}, format = "json") {
+async function fetchSearchData(url, timeoutMs = 1200, options = {}, format = "json") {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -1295,6 +1284,29 @@ async function fetchFandomDocs(query) {
   })), "Fandom");
 }
 
+async function fetchDuckDuckGoDocs(query) {
+  const params = new URLSearchParams({
+    q: query,
+    format: "json",
+    no_html: "1",
+    skip_disambig: "1",
+  });
+  const data = await fetchSearchData(`https://api.duckduckgo.com/?${params}`);
+  const topics = (Array.isArray(data?.RelatedTopics) ? data.RelatedTopics : []).flatMap((topic) =>
+    Array.isArray(topic?.Topics) ? topic.Topics : [topic],
+  );
+  const docs = [];
+  if (data?.AbstractText && data?.AbstractURL) {
+    docs.push({ title: data.Heading || data.AbstractURL, snippet: data.AbstractText, url: data.AbstractURL });
+  }
+  for (const topic of topics.slice(0, 2)) {
+    if (!topic?.Text || !topic?.FirstURL) continue;
+    docs.push({ title: String(topic.Text).split(" - ")[0], snippet: topic.Text, url: topic.FirstURL });
+  }
+  if (!docs.length) return [];
+  return normalizeWebResults(docs.map((doc) => ({ ...doc, provider: "DuckDuckGo" })), "DuckDuckGo");
+}
+
 async function fetchWikipediaDocs(query) {
   const queryWords = meaningfulQueryWords(query);
   if (!queryWords.length) return [];
@@ -1341,9 +1353,15 @@ async function fetchWebDocs(query) {
     console.info("[Sol] Wikipedia search unavailable.", error);
     return [];
   });
+  const duckduckgo = fetchDuckDuckGoDocs(query).catch((error) => {
+    console.info("[Sol] DuckDuckGo search unavailable.", error);
+    return [];
+  });
 
-  const [webResults, fandomResults, wikiResults] = await Promise.all([searxRace, fandom, wikipedia]);
-  return normalizeWebResults([...webResults, ...fandomResults, ...wikiResults], "Web");
+  const [webResults, fandomResults, wikiResults, duckResults] = await Promise.all([
+    searxRace, fandom, wikipedia, duckduckgo,
+  ]);
+  return normalizeWebResults([...webResults, ...fandomResults, ...wikiResults, ...duckResults], "Web");
 }
 
 function combineReferenceBlocks(manual, sources, cameraScan = "") {
@@ -1836,7 +1854,7 @@ function startJob(engine, prompt, limit, temp, onText, turn) {
       const stream = await llm.chat.completions.create({
         messages: turnMessages(turn),
         stream: true,
-        max_tokens: Math.min(limit, engine.mode === "deep" ? 1200 : 768),
+        max_tokens: Math.min(limit, engine.mode === "deep" ? 1024 : 600),
         temperature: temp,
         top_p: 0.9,
         frequency_penalty: 0.08,
@@ -2141,6 +2159,11 @@ async function createWebGPU(mode, onProgress) {
     let previousPct = 0;
     let previousAt = performance.now();
     const options = {
+      // Qwen2.5 ends a reply with <|im_end|> (151645); stop on it as soon as it appears.
+      chatOpts: {
+        stop_token_ids: [151645, 151643],
+        stop_str: ["<|im_end|>", "<|endoftext|>", "<|im_start|>"],
+      },
       initProgressCallback: (report) => {
         const pct = Math.round((report.progress ?? 0) * 100);
         const now = performance.now();
