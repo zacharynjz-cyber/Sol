@@ -11,7 +11,10 @@
 
   <!-- Makes the page cross-origin isolated on GitHub Pages, so the engine can use several threads. -->
   <script src="coi-serviceworker.js"></script>
-  <link rel="stylesheet" href="style.css?v=19" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Josefin+Sans:wght@300;400&family=Luxurious+Roman&display=swap" crossorigin />
+  <link rel="stylesheet" href="style.css?v=20" />
 
   <!-- Before first paint: theme and sidebar, and back to setup if no name has been given yet. -->
   <script>
@@ -141,7 +144,7 @@
             <div class="composer-bar">
               <div class="picker" style="display:flex;align-items:center;gap:0.4rem">
                 <button id="picker-btn" class="pill" type="button" aria-haspopup="menu" aria-expanded="false">
-                  <span id="picker-label">Fast · Low</span>
+                  <span id="picker-label">RBH-2.0 · Low</span>
                   <svg class="ico chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
                 </button>
                 <div id="picker-menu" class="menu" role="menu" hidden></div>
@@ -176,6 +179,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="ui.js?v=32"></script>
+  <script type="module" src="ui.js?v=33"></script>
 </body>
 </html>

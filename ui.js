@@ -9,12 +9,12 @@ const hfFile = (repo, file) => `https://huggingface.co/${repo}/resolve/main/${fi
 
 const MODELS = {
   fast: {
-    name: "Sagittarius B",
+    name: "RBH-2.0",
     summary: "Quickest answers for everyday questions.",
     noDocsPrompt:
       "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly and directly using your own knowledge. Do not say \"as a text-based AI model\"; answer helpfully and refuse only genuinely impossible or nonsensical premises. If a question asks about something fake or impossible, gently point out the false premise instead of making things up. Never open with or include apologies about being an AI, a text-based model, or a language model (for example, \"I apologize as an AI text-based model\"); answer the question directly.",
     prompt:
-      "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer. Never invent facts, items, characters, or game features that do not exist. If a question assumes something false or nonexistent, politely correct it instead of making up an answer. Always check the previous messages in this chat carefully so you stay on the exact topic being discussed. Keep everyday answers clear and concise unless asked for step-by-step detail.",
+      "You are Solance, a helpful AI assistant. Use the reference snippets below to help answer the user's question and cite [Doc 1] when used. If the snippets only partially cover the topic, still give a direct, helpful answer using what you know—never apologize, never mention missing documents, and never refuse to answer.",
     webgpu: { id: "solance-3b-v2-fast-MLC", repo: "Sol-ance/solance-3b-v2-fast-MLC" },
     cpu: {
       repo: "Sol-ance/solance-3b-v2-fast-GGUF",
@@ -35,12 +35,12 @@ const MODELS = {
     },
   },
   powhehi: {
-    name: "Powhehi",
+    name: "The Unicorn 2.0",
     summary: "Playful, witty, and expressive.",
     noDocsPrompt:
       "You are Solance, a playful, witty, and expressive AI assistant. Answer clearly and directly using your own knowledge with warmth and light humor. Do not say \"as a text-based AI model\"; answer helpfully and refuse only genuinely impossible or nonsensical premises. If a question asks about something fake or impossible, playfully point out the false premise instead of making things up. Never open with or include apologies about being an AI, a text-based model, or a language model (for example, \"I apologize as an AI text-based model\"); answer the question directly.",
     prompt:
-      "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer. Never invent facts, items, characters, or game features that do not exist. If a question assumes something false or nonexistent, politely correct it instead of making up an answer. Always check the previous messages in this chat carefully so you stay on the exact topic being discussed. Keep everyday answers clear and concise unless asked for step-by-step detail.",
+      "You are Solance, a helpful AI assistant. Use the reference snippets below to help answer the user's question and cite [Doc 1] when used. If the snippets only partially cover the topic, still give a direct, helpful answer using what you know—never apologize, never mention missing documents, and never refuse to answer.",
   },
 };
 const POWHEHI_SUFFIX =
@@ -178,6 +178,7 @@ const KEYS = Object.freeze({
   draft: "solance.draft",
   mode: "solance.mode",
   refDocs: "solance.refDocs",
+  modelUsage: "solance.modelUsage",
 });
 const readyKey = (mode) => `solance.ready.${mode}`;
 const lowRamKey = (mode) => `solance.lowRam.${mode}`;
@@ -577,6 +578,7 @@ let live = blankChat();     // the conversation being written
 let viewing = null;         // a saved conversation shown read-only, or null
 let replyBusy = false;      // true while a reply is in progress
 let engineBusy = false;     // true until the engine has truly stopped
+let titleInterrupt = null;  // stops a background chat name when a send needs the engine
 let idleWait = Promise.resolve();
 let active = null;          // { mode, kind, handle, nCtx, lowRam, release } for the loaded model
 let loading = null;         // { mode, promise } while a model loads in the background
@@ -665,6 +667,7 @@ function archiveLive() {
       id: newId(),
       title: (live.title || autoTitle(firstUser.text)).slice(0, 60),
       date: live.date || Date.now(),
+      model: live.model,
       messages: live.messages,
     });
     writeChats(chats.slice(0, MAX_SAVED_CHATS));
@@ -1466,6 +1469,7 @@ function replyLimit(prompt, engine) {
 // Starts a turn: opens a new chat if a saved one is on screen, then shows the question.
 function beginTurn(text, image = "") {
   if (viewing) startNewChat({ keepInput: true });
+  live.model = currentMode;
   if (!live.title) {
     live.title = autoTitle(text);
     showTitle(live.title);
@@ -1658,6 +1662,7 @@ async function onSubmit(event) {
   // A reply that has just been stopped may still be clearing.
   preparingReply = true;
   syncComposer();
+  titleInterrupt?.();
   if (engineBusy) await waitForEngine();
 
   const searchEnabled = shouldAutoSearch(text, Boolean(image));
@@ -1705,6 +1710,7 @@ async function onSubmit(event) {
     engine,
   );
   turn.sources = webSources;
+  turn.question = text;
   turn.searchEnabled = searchEnabled;
   turn.hasOtherDocs = Boolean(manualDocs || cameraScan);
   const prompt = toChatML(turn);
@@ -1859,6 +1865,10 @@ async function streamReply(prompt, limit, turn) {
       replyNote(stopReason, failure, parts)
     );
 
+    if (parts.answer) {
+      recordModelUse(currentMode);
+      if (turn.question) maybeNameChat(turn.question, parts.answer);
+    }
     replyBusy = false;
     finishTurn();
   }
@@ -1889,6 +1899,21 @@ function replyNote(stopReason, failure, parts) {
 }
 
 
+// Where a runaway reply goes wrong, or -1. Catches a phrase repeated in a loop, and non-Latin script
+// straight after a sentence end when the question was in English. Only the recent text is checked.
+const NON_LATIN_AFTER_STOP = /[.!?]\s*[\u0400-\u04FF\u0600-\u06FF\u0900-\u097F\u0E00-\u0E7F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/;
+function leakCut(text, askedInLatin) {
+  const start = Math.max(0, text.length - 600);
+  const tail = text.slice(start);
+  const repeat = /(.{10,}?)\1{2,}/s.exec(tail);
+  if (repeat) return start + repeat.index + repeat[1].length;
+  if (askedInLatin) {
+    const leak = NON_LATIN_AFTER_STOP.exec(tail);
+    if (leak) return start + leak.index + 1;
+  }
+  return -1;
+}
+
 // Starts generation on whichever engine is loaded.
 // Both return a promise and a stop function.
 function startJob(engine, prompt, limit, temp, onText, turn) {
@@ -1897,13 +1922,14 @@ function startJob(engine, prompt, limit, temp, onText, turn) {
     let stopped = false;
 
     const done = (async () => {
+      const messages = turnMessages(turn);
       const stream = await llm.chat.completions.create({
-        messages: turnMessages(turn),
+        messages,
         stream: true,
-        max_tokens: Math.min(limit, engine.mode === "deep" ? 1024 : 600),
+        max_tokens: engine.mode === "deep" ? Math.min(limit, 1024) : Math.min(limit, 420),
         temperature: temp,
         top_p: 0.9,
-        frequency_penalty: 0.08,
+        frequency_penalty: 0.35,
         repetition_penalty: 1.1,
         stop_token_ids: [151645, 151643],
         stop: ["<|im_end|>", "<|endoftext|>", "<|im_start|>"],
@@ -1912,6 +1938,7 @@ function startJob(engine, prompt, limit, temp, onText, turn) {
       let text = "";
       let lastEmitted = "";
       let emptyChunks = 0;
+      const askedInLatin = !/[^\x00-\x7F]/.test(String(messages.at(-1)?.content ?? ""));
 
       for await (const chunk of stream) {
         if (stopped) break;
@@ -1930,6 +1957,14 @@ function startJob(engine, prompt, limit, temp, onText, turn) {
         if (stopAt !== -1) {
           text = text.slice(0, stopAt);
           if (text !== lastEmitted) onText(text);
+          break;
+        }
+        // Hard breaker: stop the moment a loop or a script leak starts, instead of generating on.
+        const leak = leakCut(text, askedInLatin);
+        if (leak !== -1) {
+          text = text.slice(0, leak);
+          onText(text);
+          llm.interruptGenerate?.();
           break;
         }
         const boundary = Math.max(text.lastIndexOf(". "), text.lastIndexOf("! "), text.lastIndexOf("? "));
@@ -1995,7 +2030,10 @@ function startJob(engine, prompt, limit, temp, onText, turn) {
 function renderPicker() {
   if (!el.pickerLabel) return;
   const level = nearestOption(CREATIVITY, window.SOLANCE_SETTINGS.temp);
-  el.pickerLabel.textContent = `${MODELS[currentMode].name} · ${level.label}`;
+  const name = document.createElement("span");
+  name.className = `model-name model-name-${currentMode}`;
+  name.textContent = MODELS[currentMode].name;
+  el.pickerLabel.replaceChildren(name, ` · ${level.label}`);
   el.pickerMenu.querySelectorAll(".menu-item").forEach((item) => {
     const { group, value } = item.dataset;
     let on = false;
@@ -2585,6 +2623,84 @@ function prefetchOther() {
     });
 }
 
+/* ---------- Startup download and chat names ---------- */
+
+// Desktop only: 1.5 seconds after the page opens, a hidden timer downloads the model for this chat.
+// Phones and tablets never download on open.
+const STARTUP_DOWNLOAD_MS = 1500;
+function scheduleStartupDownload() {
+  if (isMobileOrTablet || WEBGPU_CRASHED) return;
+  setTimeout(() => {
+    if (!active && !loading) ensureModel(startupModel());
+  }, STARTUP_DOWNLOAD_MS);
+}
+
+// The chat on screen, else the latest chat, else the most used model, else the fast model for a new user.
+function startupModel() {
+  const onScreen = viewing ?? (live.messages?.length ? live : null);
+  if (onScreen) return MODELS[onScreen.model] ? onScreen.model : currentMode;
+  const latest = readChats().find((chat) => MODELS[chat.model]);
+  if (latest) return latest.model;
+  const usage = store.getJSON(KEYS.modelUsage, {});
+  const most = Object.entries(usage)
+    .filter(([mode]) => MODELS[mode])
+    .sort((a, b) => b[1] - a[1])[0];
+  return most ? most[0] : "fast";
+}
+
+function recordModelUse(mode) {
+  const usage = store.getJSON(KEYS.modelUsage, {});
+  usage[mode] = (usage[mode] ?? 0) + 1;
+  store.setJSON(KEYS.modelUsage, usage);
+}
+
+const TITLE_PROMPT = "Name this conversation with a short, specific title of two to five words that says what it is about. Use plain words. No quotation marks, no trailing punctuation, and no generic words such as Chat, Question or Help. Reply with the title only.";
+
+// Cleans the model's reply into a short title, or returns "" when it is unusable.
+function cleanTitle(raw) {
+  const line = String(raw ?? "").split("\n")[0]
+    .replace(/^\s*title:\s*/i, "")
+    .replace(/^["'\u201C\u201D\u2018\u2019*#\s-]+|["'\u201C\u201D\u2018\u2019*.!?:;\s]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!line || line.split(" ").length > 8) return "";
+  return line.slice(0, 60);
+}
+
+// After the first reply, the loaded model names the chat in the background. A send that needs
+// the engine interrupts it, so a reply is never held up.
+function maybeNameChat(question, answer) {
+  const engine = active;
+  if (viewing || live.titleEdited || !engine || engine.kind !== "webgpu") return;
+  if (el.chatLog.querySelectorAll(".msg-row.user").length !== 1) return;
+  const chat = live;
+  const llm = engine.handle;
+  const state = { interrupted: false };
+  const job = llm.chat.completions.create({
+    messages: [
+      { role: "system", content: TITLE_PROMPT },
+      { role: "user", content: `Question: ${question.slice(0, 400)}\nAnswer: ${answer.slice(0, 400)}` },
+    ],
+    max_tokens: 16,
+    temperature: 0.2,
+    stream: false,
+  }).then((result) => result.choices?.[0]?.message?.content ?? "").catch(() => "");
+  titleInterrupt = () => {
+    state.interrupted = true;
+    llm.interruptGenerate?.();
+  };
+  trackEngine(job.then((raw) => {
+    titleInterrupt = null;
+    const title = cleanTitle(raw);
+    if (state.interrupted || !title || live !== chat || chat.titleEdited) return;
+    chat.title = title;
+    showTitle(title);
+    document.title = `${title} · Sol`;
+    renderChats();
+    saveDraft();
+  }));
+}
+
 /* ---------- Setup page: name, then both downloads ---------- */
 
 const modelRow = (mode) => document.querySelector(`.model-row[data-mode="${mode}"]`);
@@ -2690,6 +2806,7 @@ function initChat() {
   });
   el.chatTitle.addEventListener("input", () => {
     live.title = el.chatTitle.value.trim().slice(0, 60);
+    live.titleEdited = true;
     document.title = live.title ? `${live.title} · Sol` : "Sol";
     renderChats();
     scheduleDraftSave();
@@ -2764,7 +2881,7 @@ function initChat() {
     }
   });
 
-  if (!isMobileOrTablet && !WEBGPU_CRASHED) ensureModel(currentMode);
+  scheduleStartupDownload();
 }
 
 /* ---------- Settings page ---------- */
