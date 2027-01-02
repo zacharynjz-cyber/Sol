@@ -979,10 +979,14 @@ function copyableText(bubble) {
 }
 
 // The text kept for a finished reply. An unfinished reasoning block is closed, and an empty one is dropped.
+// Drops one stray word glued to the final punctuation ("done.yalty" -> "done."). Domains and file
+// names such as "example.com" or "app.js" are kept, because their ending is on this list.
+const GLUED_FRAGMENT = /([.!?"')])(?!(?:com|org|net|io|ai|dev|app|gov|edu|co|uk|de|jp|html?|js|ts|tsx|jsx|css|json|md|txt|pdf|png|jpe?g|gif|py|sh|zip|exe)\s*$)[A-Za-z]{1,8}\s*$/i;
+const stripGluedFragment = (text) => text.replace(GLUED_FRAGMENT, "$1");
+
 function finishRaw(raw, prefix) {
   if (raw === prefix) return "";
-  // After the end marker a stray one-word fragment can stick to the final punctuation (e.g. "done.yalty").
-  let text = cleanModelText(raw).replace(/([.!?"')])[A-Za-z]{1,8}\s*$/, "$1");
+  let text = stripGluedFragment(cleanModelText(raw));
   if (splitThink(text).thinking) text += THINK_CLOSE;
   return text;
 }
@@ -1182,27 +1186,41 @@ function setWebSearchStatus(message) {
   el.webSearchStatus.style.color = "var(--send)";
 }
 
+// Sets the Web Search pill's look and aria state. Safe when the button is missing.
+function paintWebSearch(enabled) {
+  const button = el.webSearchBtn;
+  if (!button) return;
+  button.setAttribute("aria-pressed", String(enabled));
+  if (enabled) {
+    button.style.removeProperty("background-color");
+    button.style.removeProperty("color");
+  } else {
+    button.style.backgroundColor = "var(--raised)";
+    button.style.color = "var(--muted)";
+  }
+}
+
+// Set when the person switches Web Search off, so the automatic rule never overrides that choice.
+let webSearchManuallyOff = false;
+
 function initWebSearch() {
   const button = el.webSearchBtn;
   if (!button) return;
-  const paint = (enabled) => {
-    button.setAttribute("aria-pressed", String(enabled));
-    if (enabled) {
-      button.style.removeProperty("background-color");
-      button.style.removeProperty("color");
-    } else {
-      button.style.backgroundColor = "var(--raised)";
-      button.style.color = "var(--muted)";
-    }
-  };
-  paint(webSearchEnabled());
+  paintWebSearch(webSearchEnabled());
   button.addEventListener("click", () => {
     const next = !webSearchEnabled();
+    webSearchManuallyOff = !next;
     store.set(KEYS.webSearch, String(next));
-    paint(next);
+    paintWebSearch(next);
     setWebSearchStatus("");
     closeMenus();
   });
+}
+
+const AUTO_SEARCH_PATTERN = /\b(latest|current|today|news|price|stock|weather|score|update|patch|release|who won|2025|2026|2027|blox fruits|minecraft)\b/i;
+// True for questions about live data or a wiki topic, which should search the web.
+function shouldAutoEnableSearch(promptText) {
+  return AUTO_SEARCH_PATTERN.test(String(promptText ?? ""));
 }
 
 async function fetchSearchData(url, timeoutMs = 3500, options = {}, format = "json") {
@@ -1277,7 +1295,7 @@ async function fetchMediaWikiSearch(apiBase, articleBase, query, provider) {
 async function fetchFandomDocs(query) {
   const jobs = [];
   if (/\bblox\b/i.test(query)) {
-    jobs.push(fetchMediaWikiSearch("https://blox.fandom.com/api.php", "https://blox.fandom.com/wiki", query, "Fandom"));
+    jobs.push(fetchMediaWikiSearch("https://blox-fruits.fandom.com/api.php", "https://blox-fruits.fandom.com/wiki", query, "Fandom"));
   }
   if (/\bminecraft\b/i.test(query)) {
     jobs.push(fetchMediaWikiSearch("https://minecraft.wiki/api.php", "https://minecraft.wiki/w", query, "Minecraft Wiki"));
@@ -1612,7 +1630,13 @@ async function onSubmit(event) {
   syncComposer();
   if (engineBusy) await waitForEngine();
 
-  const searchEnabled = webSearchEnabled();
+  let searchEnabled = webSearchEnabled();
+  if (!searchEnabled && !webSearchManuallyOff && shouldAutoEnableSearch(text)) {
+    // Live-data and wiki questions turn Web Search on, and the toggle shows it.
+    searchEnabled = true;
+    store.set(KEYS.webSearch, "true");
+    paintWebSearch(true);
+  }
   if (searchEnabled) setWebSearchStatus("Searching the web…");
   const enginePromise = active && engineMode(active.mode) === engineMode(currentMode)
     ? Promise.resolve(active)
@@ -1733,9 +1757,9 @@ async function streamReply(prompt, limit, turn) {
     const cut = firstMarker(full);
     const kept = cut === -1 ? full : full.slice(0, cut);
 
-    latest = mode !== "deep"
+    latest = stripGluedFragment(mode !== "deep"
       ? removeThinkBlocks(kept)
-      : kept;
+      : kept);
     if (latest.trim()) {
       hasVisibleText = true;
       updateAssistantStatus(bubble, "");

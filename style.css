@@ -652,6 +652,17 @@ textarea.box:focus { box-shadow: 0 0 0 3px var(--send-soft); }
   .title-input { width: 10rem; }
 }
 
+@media (max-width: 600px) {
+  .composer-bar { gap: 6px; }
+  #picker-btn, #websearch-btn, #scan-btn {
+    height: auto; min-height: 32px; padding: 5px 8px;
+    font-size: 12px; border-radius: 999px; white-space: nowrap;
+  }
+  #picker-btn { max-width: 118px; min-width: 0; overflow: hidden; }
+  #picker-label { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .send-btn { width: 32px; height: 32px; }
+}
+
 /* ---------- Motion ---------- */
 
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
