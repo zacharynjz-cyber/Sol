@@ -183,6 +183,8 @@ const KEYS = Object.freeze({
 const readyKey = (mode) => `solance.ready.${mode}`;
 const lowRamKey = (mode) => `solance.lowRam.${mode}`;
 const modelReadyKey = (mode) => readyKey(engineMode(mode));
+// Set only after a WebGPU model is stored in WebLLM's IndexedDB cache on this device.
+const cachedOnDeviceKey = (mode) => `solance.cached.${engineMode(mode)}`;
 const modelLowRamKey = (mode) => lowRamKey(engineMode(mode));
 
 /* ---------- Page setup ---------- */
@@ -1352,15 +1354,16 @@ async function fetchWebDocs(query) {
 
 function combineReferenceBlocks(manual, sources, cameraScan = "") {
   const numbers = [...manual.matchAll(/\[Doc (\d+)\]/g)].map((match) => Number(match[1]));
-  let nextNumber = numbers.length ? Math.max(...numbers) + 1 : 1;
-  const webDocs = sources.map((source) => {
-    source.docNumber = nextNumber;
-    const number = nextNumber++;
-    const snippet = source.snippet.replace(/\s+/g, " ").trim().slice(0, 220);
-    return `[Doc ${number}] ${source.title} (${source.provider}): ${snippet}`;
-  }).join("\n");
+  const nextNumber = numbers.length ? Math.max(...numbers) + 1 : 1;
+  // Web results are plain background notes with no [Doc N] labels, so replies do not cite them.
+  const webNotes = sources.length
+    ? `Web context (use if helpful, and also use your own knowledge to answer directly without mentioning sources or apologizing):\n${sources.map((source) => {
+      const snippet = source.snippet.replace(/\s+/g, " ").trim().slice(0, 220);
+      return `- ${source.title}: ${snippet}`;
+    }).join("\n")}`
+    : "";
   const cameraDoc = cameraScan ? `[Doc ${nextNumber}] Camera Scan: ${cameraScan}` : "";
-  return [manual, webDocs, cameraDoc].filter(Boolean).join("\n\n");
+  return [manual, webNotes, cameraDoc].filter(Boolean).join("\n\n");
 }
 
 function syncRefs() {
@@ -1389,7 +1392,8 @@ function initRefs() {
 
 // Builds the current turn with complete turns from the active conversation.
 function buildTurn(userText, mode, docs) {
-  const hasDocs = Boolean(docs.trim());
+  // Only manual references and camera scans carry [Doc N] labels; web notes use the general prompt.
+  const hasDocs = /\[Doc \d+\]/.test(docs);
   const custom = window.SOLANCE_SETTINGS.systemPrompt;
   const customDocRules = mode === "deep"
     ? "When reference documents ([Doc 1], [Doc 2], etc.) are provided, cross-check all sources, resolve contradictions, cite every claim inline as [Doc N], and explicitly refuse any detail not supported by the text."
@@ -1559,7 +1563,7 @@ async function jpegForScan(canvas) {
   }
 }
 
-// Starts loading both scan models as soon as a photo is chosen, while the person is still typing.
+// Starts loading both scan models when the person taps 📷 Scan. Nothing loads at page start or in text chats.
 function preloadScanModels() {
   loadTesseractWorker().catch(() => {});
   loadVisionModel().catch(() => {});
@@ -1615,7 +1619,10 @@ function clearAttachedImage() {
 }
 
 function initCameraScan() {
-  el.cameraBtn.addEventListener("click", () => el.imageInput.click());
+  el.cameraBtn.addEventListener("click", () => {
+    preloadScanModels();
+    el.imageInput.click();
+  });
   el.imageInput.addEventListener("change", () => {
     const file = el.imageInput.files?.[0];
     el.imageInput.value = "";
@@ -1629,7 +1636,6 @@ function initCameraScan() {
     attachedImageUrl = URL.createObjectURL(file);
     el.imagePreviewImg.src = attachedImageUrl;
     el.imagePreview.hidden = false;
-    preloadScanModels();
     syncComposer();
   });
   el.imageRemove.addEventListener("click", clearAttachedImage);
@@ -1724,6 +1730,23 @@ async function onSubmit(event) {
     return;
   }
 
+  // A web-backed turn keeps a general-knowledge version, used once if the reply opens with a refusal.
+  if (webSources.length) {
+    const cleanTurn = fitTurnToContext(
+      buildTurn(text, currentMode, combineReferenceBlocks(manualDocs, [], cameraScan)),
+      engine,
+    );
+    cleanTurn.sources = [];
+    cleanTurn.question = text;
+    cleanTurn.searchEnabled = searchEnabled;
+    cleanTurn.hasOtherDocs = Boolean(manualDocs || cameraScan);
+    const cleanPrompt = toChatML(cleanTurn);
+    const cleanLimit = replyLimit(cleanPrompt, engine);
+    if (cleanLimit >= MIN_REPLY_TOKENS) {
+      turn.retry = { prompt: cleanPrompt, limit: cleanLimit, turn: cleanTurn };
+    }
+  }
+
   if (image && attachedImage === image) clearAttachedImage();
   preparingReply = false;
   beginTurn(text, photoThumb);
@@ -1731,6 +1754,9 @@ async function onSubmit(event) {
   await streamReply(prompt, limit, turn);
 }
 
+
+// Openings that mean the model refused. A web-backed reply that starts this way is re-run without web notes.
+const REFUSAL_OPENING = /^(I apologi[sz]e|As an AI assistant)/i;
 
 // Streams one reply. It ends at the model's end marker,
 // when Stop is pressed, or when a watchdog fires.
@@ -1799,6 +1825,11 @@ async function streamReply(prompt, limit, turn) {
       updateAssistantStatus(bubble, "");
     }
 
+    if (turn.retry && REFUSAL_OPENING.test(latest.trimStart())) {
+      halt("refusal");
+      return;
+    }
+
     queueRender(bubble, latest);
 
     if (cut !== -1) halt("marker");
@@ -1856,21 +1887,30 @@ async function streamReply(prompt, limit, turn) {
       `[Sol] ${MODELS[mode].name}: ${tokens} tokens in ${seconds.toFixed(1)} s, ${rate} tokens/s, first word after ${wait} s. Stop: ${stopReason ?? "finished"}.`
     );
 
-    const raw = finishRaw(latest, prefix);
-    const parts = splitThink(raw);
+    if (stopReason === "refusal" && turn.retry) {
+      row.remove();
+    } else {
+      const raw = finishRaw(latest, prefix);
+      const parts = splitThink(raw);
 
-    renderAssistant(
-      bubble,
-      raw,
-      replyNote(stopReason, failure, parts)
-    );
+      renderAssistant(
+        bubble,
+        raw,
+        replyNote(stopReason, failure, parts)
+      );
 
-    if (parts.answer) {
-      recordModelUse(currentMode);
-      if (turn.question) maybeNameChat(turn.question, parts.answer);
+      if (parts.answer) {
+        recordModelUse(currentMode);
+        if (turn.question) maybeNameChat(turn.question, parts.answer);
+      }
+      replyBusy = false;
+      finishTurn();
     }
-    replyBusy = false;
-    finishTurn();
+  }
+
+  // The refused reply is removed above; the turn runs once more without web notes.
+  if (stopReason === "refusal" && turn.retry) {
+    return streamReply(turn.retry.prompt, turn.retry.limit, turn.retry.turn);
   }
 }
 
@@ -1926,7 +1966,7 @@ function startJob(engine, prompt, limit, temp, onText, turn) {
       const stream = await llm.chat.completions.create({
         messages,
         stream: true,
-        max_tokens: engine.mode === "deep" ? Math.min(limit, 1024) : Math.min(limit, 420),
+        max_tokens: engine.mode === "deep" ? Math.min(limit, 1500) : Math.min(limit, 900),
         temperature: temp,
         top_p: 0.9,
         frequency_penalty: 0.35,
@@ -2033,7 +2073,14 @@ function renderPicker() {
   const name = document.createElement("span");
   name.className = `model-name model-name-${currentMode}`;
   name.textContent = MODELS[currentMode].name;
-  el.pickerLabel.replaceChildren(name, ` · ${level.label}`);
+  const parts = [name, ` · ${level.label}`];
+  if (store.get(cachedOnDeviceKey(currentMode)) === "1") {
+    const saved = document.createElement("span");
+    saved.className = "hint";
+    saved.textContent = " · Saved on device";
+    parts.push(saved);
+  }
+  el.pickerLabel.replaceChildren(...parts);
   el.pickerMenu.querySelectorAll(".menu-item").forEach((item) => {
     const { group, value } = item.dataset;
     let on = false;
@@ -2261,6 +2308,7 @@ async function createWebGPU(mode, onProgress) {
     };
     if (mobileModel) {
       options.appConfig = {
+        useIndexedDBCache: true,
         model_list: [{
           model: mobileModel.model,
           model_id: mobileModel.model_id,
@@ -2270,6 +2318,7 @@ async function createWebGPU(mode, onProgress) {
       };
     } else {
       options.appConfig = {
+        useIndexedDBCache: true,
         model_list: [{
           model: `https://huggingface.co/${desktopModel.repo}`,
           model_id: id,
@@ -2484,6 +2533,7 @@ async function createEngine(mode, onProgress) {
     try {
       const engine = await createWebGPU(mode, onProgress);
       store.set(modelReadyKey(mode), "1");
+      store.set(cachedOnDeviceKey(mode), "1");
       return engine;
     } catch (err) {
       webgpuFailed = true;
