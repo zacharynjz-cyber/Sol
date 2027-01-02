@@ -12,7 +12,7 @@ const MODELS = {
     name: "Sagittarius B",
     summary: "Quickest answers for everyday questions.",
     noDocsPrompt:
-      "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly and directly using your own knowledge. Do not say \"as a text-based AI model\"; answer helpfully and refuse only genuinely impossible or nonsensical premises. If a question asks about something fake or impossible, gently point out the false premise instead of making things up.",
+      "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly and directly using your own knowledge. Do not say \"as a text-based AI model\"; answer helpfully and refuse only genuinely impossible or nonsensical premises. If a question asks about something fake or impossible, gently point out the false premise instead of making things up. Never open with or include apologies about being an AI, a text-based model, or a language model (for example, \"I apologize as an AI text-based model\"); answer the question directly.",
     prompt:
       "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer. Never invent facts, items, characters, or game features that do not exist. If a question assumes something false or nonexistent, politely correct it instead of making up an answer. Always check the previous messages in this chat carefully so you stay on the exact topic being discussed. Keep everyday answers clear and concise unless asked for step-by-step detail.",
     webgpu: { id: "solance-3b-v2-fast-MLC", repo: "Sol-ance/solance-3b-v2-fast-MLC" },
@@ -38,7 +38,7 @@ const MODELS = {
     name: "Powhehi",
     summary: "Playful, witty, and expressive.",
     noDocsPrompt:
-      "You are Solance, a playful, witty, and expressive AI assistant. Answer clearly and directly using your own knowledge with warmth and light humor. Do not say \"as a text-based AI model\"; answer helpfully and refuse only genuinely impossible or nonsensical premises. If a question asks about something fake or impossible, playfully point out the false premise instead of making things up.",
+      "You are Solance, a playful, witty, and expressive AI assistant. Answer clearly and directly using your own knowledge with warmth and light humor. Do not say \"as a text-based AI model\"; answer helpfully and refuse only genuinely impossible or nonsensical premises. If a question asks about something fake or impossible, playfully point out the false premise instead of making things up. Never open with or include apologies about being an AI, a text-based model, or a language model (for example, \"I apologize as an AI text-based model\"); answer the question directly.",
     prompt:
       "You are Solance, an accurate, helpful, and low-hallucination AI assistant. Answer clearly using your own knowledge when no reference documents are provided. When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer. Never invent facts, items, characters, or game features that do not exist. If a question assumes something false or nonexistent, politely correct it instead of making up an answer. Always check the previous messages in this chat carefully so you stay on the exact topic being discussed. Keep everyday answers clear and concise unless asked for step-by-step detail.",
   },
@@ -243,11 +243,11 @@ const el = {
   chatForm: $("chat-form"),
   composerBox: $("composer-box"),
   userInput: $("user-input"),
-  imageInput: $("image-input"),
+  imageInput: $("scan-input"),
   imagePreview: $("image-preview"),
   imagePreviewImg: $("image-preview-img"),
   imageRemove: $("image-remove"),
-  cameraBtn: $("camera-btn"),
+  cameraBtn: $("scan-btn"),
   pickerBtn: $("picker-btn"),
   pickerLabel: $("picker-label"),
   pickerMenu: $("picker-menu"),
@@ -981,7 +981,8 @@ function copyableText(bubble) {
 // The text kept for a finished reply. An unfinished reasoning block is closed, and an empty one is dropped.
 function finishRaw(raw, prefix) {
   if (raw === prefix) return "";
-  let text = cleanModelText(raw);
+  // After the end marker a stray one-word fragment can stick to the final punctuation (e.g. "done.yalty").
+  let text = cleanModelText(raw).replace(/([.!?"')])[A-Za-z]{1,8}\s*$/, "$1");
   if (splitThink(text).thinking) text += THINK_CLOSE;
   return text;
 }
@@ -1204,7 +1205,7 @@ function initWebSearch() {
   });
 }
 
-async function fetchSearchData(url, timeoutMs = 1200, options = {}, format = "json") {
+async function fetchSearchData(url, timeoutMs = 3500, options = {}, format = "json") {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -1249,39 +1250,74 @@ function meaningfulQueryWords(query) {
     ?.filter((word) => word.length >= 4 && !WIKIPEDIA_STOPWORDS.has(word)) ?? [];
 }
 
-async function fetchSearxDocs(host, query) {
-  const url = `https://${host}/search?q=${encodeURIComponent(query)}&format=json`;
-  const data = await fetchSearchData(url);
-  const results = Array.isArray(data.results) ? data.results : [];
-  const docs = normalizeWebResults(results.map((result) => ({
-    title: result.title,
-    url: result.url,
-    snippet: result.content,
-  })), "Web");
-  if (!docs.length) throw new Error(`${host} returned no search results`);
-  return docs;
-}
+// Every source is CORS-open (origin=* or a CORS JSON API), so the browser queries it directly.
+// The sources run together, each gets a 3500ms budget, and a source that fails is skipped.
 
-async function fetchFandomDocs(query) {
-  const gamingTerms = /\b(?:blox|roblox|minecraft|genshin|pokemon|pokémon|wiki|game|gaming|anime|fortnite|terraria|zelda|manga)\b/i;
-  if (!gamingTerms.test(query)) return [];
+// MediaWiki search snippets from one wiki's CORS-open API.
+async function fetchMediaWikiSearch(apiBase, articleBase, query, provider) {
   const params = new URLSearchParams({
     action: "query",
     list: "search",
     srsearch: query,
-    srlimit: /\bblox\b/i.test(query) ? "3" : "2",
+    srlimit: "3",
     format: "json",
     origin: "*",
   });
-  const data = await fetchSearchData(`https://www.fandom.com/api.php?${params}`);
-  const matches = data?.query?.search;
-  if (!Array.isArray(matches)) return [];
+  const data = await fetchSearchData(`${apiBase}?${params}`, 3500);
+  const matches = Array.isArray(data?.query?.search) ? data.query.search : [];
   return normalizeWebResults(matches.map((result) => ({
     title: result.title,
-    url: `https://www.fandom.com/wiki/${encodeURIComponent(result.title.replace(/ /g, "_"))}`,
-    snippet: result.snippet?.replace(/<[^>]*>/g, " ") || result.title,
-    provider: "Fandom",
-  })), "Fandom");
+    url: `${articleBase}/${encodeURIComponent(String(result.title).replace(/ /g, "_"))}`,
+    snippet: String(result.snippet ?? "").replace(/<[^>]*>/g, " ") || result.title,
+    provider,
+  })), provider);
+}
+
+// Fandom sub-wikis, queried only when the question names the game.
+async function fetchFandomDocs(query) {
+  const jobs = [];
+  if (/\bblox\b/i.test(query)) {
+    jobs.push(fetchMediaWikiSearch("https://blox.fandom.com/api.php", "https://blox.fandom.com/wiki", query, "Fandom"));
+  }
+  if (/\bminecraft\b/i.test(query)) {
+    jobs.push(fetchMediaWikiSearch("https://minecraft.wiki/api.php", "https://minecraft.wiki/w", query, "Minecraft Wiki"));
+  }
+  if (!jobs.length) return [];
+  const settled = await Promise.allSettled(jobs);
+  return settled.flatMap((result) => (result.status === "fulfilled" ? result.value : []));
+}
+
+async function fetchWikipediaDocs(query) {
+  const queryWords = meaningfulQueryWords(query);
+  if (!queryWords.length) return [];
+  const params = new URLSearchParams({
+    action: "query",
+    generator: "search",
+    gsrsearch: query,
+    gsrlimit: "5",
+    prop: "extracts",
+    exintro: "1",
+    explaintext: "1",
+    exchars: "240",
+    format: "json",
+    origin: "*",
+  });
+  const data = await fetchSearchData(`https://en.wikipedia.org/w/api.php?${params}`, 3500);
+  const pages = Object.values(data?.query?.pages ?? {}).sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+  // Keep a page when its title matches a keyword, or its intro matches at least two keywords.
+  const needed = Math.min(2, queryWords.length);
+  const matches = pages.filter((page) => {
+    const title = String(page.title ?? "").toLocaleLowerCase();
+    const text = `${title} ${String(page.extract ?? "").toLocaleLowerCase()}`;
+    const hits = queryWords.filter((word) => text.includes(word)).length;
+    return queryWords.some((word) => title.includes(word)) || hits >= needed;
+  });
+  return normalizeWebResults(matches.map((page) => ({
+    title: page.title,
+    url: `https://en.wikipedia.org/wiki/${encodeURIComponent(String(page.title).replace(/ /g, "_"))}`,
+    snippet: page.extract,
+    provider: "Wikipedia",
+  })), "Wikipedia");
 }
 
 async function fetchDuckDuckGoDocs(query) {
@@ -1291,7 +1327,7 @@ async function fetchDuckDuckGoDocs(query) {
     no_html: "1",
     skip_disambig: "1",
   });
-  const data = await fetchSearchData(`https://api.duckduckgo.com/?${params}`);
+  const data = await fetchSearchData(`https://api.duckduckgo.com/?${params}`, 3500);
   const topics = (Array.isArray(data?.RelatedTopics) ? data.RelatedTopics : []).flatMap((topic) =>
     Array.isArray(topic?.Topics) ? topic.Topics : [topic],
   );
@@ -1303,65 +1339,23 @@ async function fetchDuckDuckGoDocs(query) {
     if (!topic?.Text || !topic?.FirstURL) continue;
     docs.push({ title: String(topic.Text).split(" - ")[0], snippet: topic.Text, url: topic.FirstURL });
   }
-  if (!docs.length) return [];
   return normalizeWebResults(docs.map((doc) => ({ ...doc, provider: "DuckDuckGo" })), "DuckDuckGo");
-}
-
-async function fetchWikipediaDocs(query) {
-  const queryWords = meaningfulQueryWords(query);
-  if (!queryWords.length) return [];
-  const params = new URLSearchParams({
-    action: "query",
-    generator: "search",
-    gsrsearch: query,
-    gsrlimit: "2",
-    prop: "extracts",
-    exintro: "1",
-    explaintext: "1",
-    exchars: "240",
-    format: "json",
-    origin: "*",
-  });
-  const data = await fetchSearchData(`https://en.wikipedia.org/w/api.php?${params}`);
-  const pages = Object.values(data?.query?.pages ?? {});
-  const matches = pages.filter((page) => {
-    const title = String(page.title ?? "").toLocaleLowerCase();
-    return queryWords.some((word) => title.includes(word));
-  });
-  return normalizeWebResults(matches.map((page) => ({
-    title: page.title,
-    url: `https://en.wikipedia.org/wiki/${encodeURIComponent(String(page.title).replace(/ /g, "_"))}`,
-    snippet: page.extract,
-    provider: "Wikipedia",
-  })), "Wikipedia");
 }
 
 async function fetchWebDocs(query) {
   if (!navigator.onLine) return [];
-  const searxRace = Promise.any([
-    fetchSearxDocs("priv.au", query),
-    fetchSearxDocs("searx.be", query),
-  ]).catch((error) => {
-    console.info("[Sol] SearXNG endpoints returned no usable results.", error);
+  const sources = [
+    ["Fandom and Minecraft Wiki", fetchFandomDocs(query)],
+    ["Wikipedia", fetchWikipediaDocs(query)],
+    ["DuckDuckGo", fetchDuckDuckGoDocs(query)],
+  ];
+  const settled = await Promise.allSettled(sources.map(([, job]) => job));
+  const docs = settled.flatMap((result, index) => {
+    if (result.status === "fulfilled") return result.value;
+    console.info(`[Sol] ${sources[index][0]} search unavailable.`, result.reason);
     return [];
   });
-  const fandom = fetchFandomDocs(query).catch((error) => {
-    console.info("[Sol] Fandom search unavailable.", error);
-    return [];
-  });
-  const wikipedia = fetchWikipediaDocs(query).catch((error) => {
-    console.info("[Sol] Wikipedia search unavailable.", error);
-    return [];
-  });
-  const duckduckgo = fetchDuckDuckGoDocs(query).catch((error) => {
-    console.info("[Sol] DuckDuckGo search unavailable.", error);
-    return [];
-  });
-
-  const [webResults, fandomResults, wikiResults, duckResults] = await Promise.all([
-    searxRace, fandom, wikipedia, duckduckgo,
-  ]);
-  return normalizeWebResults([...webResults, ...fandomResults, ...wikiResults, ...duckResults], "Web");
+  return normalizeWebResults(docs, "Web");
 }
 
 function combineReferenceBlocks(manual, sources, cameraScan = "") {
@@ -1373,7 +1367,7 @@ function combineReferenceBlocks(manual, sources, cameraScan = "") {
     const snippet = source.snippet.replace(/\s+/g, " ").trim().slice(0, 220);
     return `[Doc ${number}] ${source.title} (${source.provider}): ${snippet}`;
   }).join("\n");
-  const cameraDoc = cameraScan ? `[Doc ${nextNumber}] Camera Scan (Detected Objects & Text): ${cameraScan}` : "";
+  const cameraDoc = cameraScan ? `[Doc ${nextNumber}] Camera Scan (Objects & Text): ${cameraScan}` : "";
   return [manual, webDocs, cameraDoc].filter(Boolean).join("\n\n");
 }
 
@@ -1408,13 +1402,13 @@ function buildTurn(userText, mode, docs) {
   const customDocRules = mode === "deep"
     ? "When reference documents ([Doc 1], [Doc 2], etc.) are provided, cross-check all sources, resolve contradictions, cite every claim inline as [Doc N], and explicitly refuse any detail not supported by the text."
     : "When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer.";
-  const cameraDocRules = docs.includes("Camera Scan (Detected Objects & Text)")
+  const cameraDocRules = docs.includes("Camera Scan (Objects & Text)")
     ? "For Camera Scan references, describe only objects detected above 50% confidence and recognized text. Do not infer visual details that the scan did not identify."
     : "";
   const customDirectAnswerRule = mode === "fast"
-    ? "Answer directly and helpfully using your own knowledge; do not say \"as a text-based AI model\", and refuse only genuinely impossible or nonsensical premises."
+    ? "Answer directly and helpfully using your own knowledge; do not say \"as a text-based AI model\", and refuse only genuinely impossible or nonsensical premises. Never open with or include apologies about being an AI or a language model; answer directly."
     : mode === "powhehi"
-      ? "Answer directly and helpfully using your own knowledge with warmth and light humor; do not say \"as a text-based AI model\", and refuse only genuinely impossible or nonsensical premises."
+      ? "Answer directly and helpfully using your own knowledge with warmth and light humor; do not say \"as a text-based AI model\", and refuse only genuinely impossible or nonsensical premises. Never open with or include apologies about being an AI or a language model; answer directly."
       : "";
   const basePrompt = custom
     ? `${custom}${hasDocs ? ` ${customDocRules}` : customDirectAnswerRule ? ` ${customDirectAnswerRule}` : ""}`

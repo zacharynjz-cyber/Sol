@@ -460,7 +460,7 @@ html[data-sidebar="closed"] .menu-btn { display: inline-grid; }
 }
 #user-input::placeholder { color: var(--faint); }
 
-.composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.4rem; }
+.composer-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
 
 .picker { position: relative; min-width: 0; }
 
