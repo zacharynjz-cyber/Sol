@@ -657,7 +657,7 @@ textarea.box:focus { box-shadow: 0 0 0 3px var(--send-soft); }
 
 @media (max-width: 600px) {
   .composer-bar { gap: 6px; }
-  #picker-btn, #websearch-btn {
+  #picker-btn {
     height: auto; min-height: 32px; padding: 5px 8px;
     font-size: 11px; border-radius: 999px; white-space: nowrap;
   }

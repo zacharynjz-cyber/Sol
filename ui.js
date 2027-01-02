@@ -178,7 +178,6 @@ const KEYS = Object.freeze({
   draft: "solance.draft",
   mode: "solance.mode",
   refDocs: "solance.refDocs",
-  webSearch: "solance.websearch",
 });
 const readyKey = (mode) => `solance.ready.${mode}`;
 const lowRamKey = (mode) => `solance.lowRam.${mode}`;
@@ -238,7 +237,6 @@ const el = {
   refsCount: $("rag-count"),
   refsClear: $("rag-clear"),
   refsInput: $("rag-input"),
-  webSearchBtn: $("websearch-btn"),
   webSearchStatus: $("websearch-status"),
   chatForm: $("chat-form"),
   composerBox: $("composer-box"),
@@ -1194,52 +1192,25 @@ function referenceBlock() {
   return /\[Doc \d+\]/.test(docs) ? docs : `[Doc 1] ${docs}`;
 }
 
-// Off unless the person has turned it on, so replies start streaming with no network wait.
-function webSearchEnabled() {
-  return store.get(KEYS.webSearch) === "true";
-}
-
 function setWebSearchStatus(message) {
   if (!el.webSearchStatus) return;
   el.webSearchStatus.textContent = message;
   el.webSearchStatus.style.color = "var(--send)";
 }
 
-// Sets the Web Search pill's look and aria state. Safe when the button is missing.
-function paintWebSearch(enabled) {
-  const button = el.webSearchBtn;
-  if (!button) return;
-  button.setAttribute("aria-pressed", String(enabled));
-  if (enabled) {
-    button.style.removeProperty("background-color");
-    button.style.removeProperty("color");
-  } else {
-    button.style.backgroundColor = "var(--raised)";
-    button.style.color = "var(--muted)";
-  }
-}
+// Casual chat, greetings and creative requests never search the web.
+const CASUAL_PROMPT = /^(hi|hello|hey|yo|thanks|thank you|thx|ok|okay|good (morning|night|evening)|who are you|what('s| is) your name|tell me a joke|write a (poem|haiku|story|song))\b/i;
+const EXPLICIT_SEARCH = /\b(search|look up)\b/i;
+const LIVE_OR_FACT_CUE = /\b(latest|news|price|weather|score|today|currently|release|update|2025|2026|2027|blox fruits|minecraft)\b/i;
+const FACT_QUESTION = /^(what|who|where|when|why|how|best|top|list)\b/i;
 
-// Set when the person switches Web Search off, so the automatic rule never overrides that choice.
-let webSearchManuallyOff = false;
-
-function initWebSearch() {
-  const button = el.webSearchBtn;
-  if (!button) return;
-  paintWebSearch(webSearchEnabled());
-  button.addEventListener("click", () => {
-    const next = !webSearchEnabled();
-    webSearchManuallyOff = !next;
-    store.set(KEYS.webSearch, String(next));
-    paintWebSearch(next);
-    setWebSearchStatus("");
-    closeMenus();
-  });
-}
-
-const AUTO_SEARCH_PATTERN = /\b(latest|current|currently|today|news|price|weather|score|release date|who won|search|2025|2026|2027)\b/i;
-// True for questions about live data or a wiki topic, which should search the web.
-function shouldAutoEnableSearch(promptText) {
-  return AUTO_SEARCH_PATTERN.test(String(promptText ?? ""));
+// Decides each turn whether to search the web. A photo turn searches only when the person asks for it.
+function shouldAutoSearch(promptText, hasPhoto = false) {
+  const text = String(promptText ?? "").trim();
+  if (!text) return false;
+  if (EXPLICIT_SEARCH.test(text)) return true;
+  if (hasPhoto || CASUAL_PROMPT.test(text)) return false;
+  return LIVE_OR_FACT_CUE.test(text) || FACT_QUESTION.test(text);
 }
 
 async function fetchSearchData(url, timeoutMs = 3500, options = {}, format = "json") {
@@ -1350,7 +1321,7 @@ async function fetchDuckDuckGoDocs(query) {
 const WEB_SEARCH_WORKER = "https://green-mouse-b332.slowcuberr.workers.dev";
 
 async function fetchWorkerDocs(query) {
-  const data = await fetchSearchData(`${WEB_SEARCH_WORKER}?q=${encodeURIComponent(query)}`, 4000);
+  const data = await fetchSearchData(`${WEB_SEARCH_WORKER}?q=${encodeURIComponent(query)}`, 2500);
   const results = Array.isArray(data) ? data : Array.isArray(data?.results) ? data.results : [];
   return normalizeWebResults(results.map((result) => ({
     title: result?.title,
@@ -1385,7 +1356,7 @@ function combineReferenceBlocks(manual, sources, cameraScan = "") {
     const snippet = source.snippet.replace(/\s+/g, " ").trim().slice(0, 220);
     return `[Doc ${number}] ${source.title} (${source.provider}): ${snippet}`;
   }).join("\n");
-  const cameraDoc = cameraScan ? `[Doc ${nextNumber}] Camera Scan (Objects & Text): ${cameraScan}` : "";
+  const cameraDoc = cameraScan ? `[Doc ${nextNumber}] Camera Scan: ${cameraScan}` : "";
   return [manual, webDocs, cameraDoc].filter(Boolean).join("\n\n");
 }
 
@@ -1420,8 +1391,8 @@ function buildTurn(userText, mode, docs) {
   const customDocRules = mode === "deep"
     ? "When reference documents ([Doc 1], [Doc 2], etc.) are provided, cross-check all sources, resolve contradictions, cite every claim inline as [Doc N], and explicitly refuse any detail not supported by the text."
     : "When reference documents ([Doc 1], [Doc 2], etc.) are provided, ground your answer strictly in those documents, cite each claim inline as [Doc N], and clearly state when the documents do not contain the answer.";
-  const cameraDocRules = docs.includes("Camera Scan (Objects & Text)")
-    ? "For Camera Scan references, describe only objects detected above 50% confidence and recognized text. Do not infer visual details that the scan did not identify."
+  const cameraDocRules = docs.includes("Camera Scan:")
+    ? "For a Camera Scan reference: if it lists a visual match, name the top match directly in one or two short sentences, using only that reference. If it says the image is unclear, ask for a clearer photo or one clue in one short sentence. Never write apologies such as \"I apologize, but as an AI assistant\"."
     : "";
   const customDirectAnswerRule = mode === "fast"
     ? "Answer directly and helpfully using your own knowledge; do not say \"as a text-based AI model\", and refuse only genuinely impossible or nonsensical premises. Never open with or include apologies about being an AI or a language model; answer directly."
@@ -1532,10 +1503,10 @@ async function loadVisionModel() {
   if (!visionModelPromise) {
     visionModelPromise = Promise.all([
       import("https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/+esm"),
-      import("https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/+esm"),
-    ]).then(async ([tf, cocoSsd]) => {
+      import("https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/+esm"),
+    ]).then(async ([tf, mobilenet]) => {
       await tf.ready();
-      return cocoSsd.load({ base: "lite_mobilenet_v2" });
+      return mobilenet.load({ version: 2, alpha: 0.5 });
     }).catch((error) => {
       visionModelPromise = null;
       throw error;
@@ -1544,9 +1515,11 @@ async function loadVisionModel() {
   return visionModelPromise;
 }
 
+const CLASSIFY_MAX_SIDE = 384;
 const SCAN_MAX_SIDE = 640;
 const THUMB_MAX_SIDE = 320;
 const SCAN_TIMEOUT_MS = 8000;
+const OCR_TIMEOUT_MS = 3500;
 
 // Rejects if the work takes longer than ms, so a slow model never holds up a reply.
 function withTimeout(promise, ms, label) {
@@ -1588,33 +1561,40 @@ function preloadScanModels() {
   loadVisionModel().catch(() => {});
 }
 
-// Returns the text for the model and a small thumbnail for the chat bubble.
+// Returns the visual match and text for the model, plus a small thumbnail for the chat bubble.
 async function scanImage(file) {
   const imageUrl = URL.createObjectURL(file);
   try {
     const source = new Image();
     source.src = imageUrl;
     await source.decode();
-    const scanSource = await jpegForScan(scaledCanvas(source, SCAN_MAX_SIDE));
     const thumb = scaledCanvas(source, THUMB_MAX_SIDE).toDataURL("image/jpeg", 0.75);
-
-    // Both models run together. Each has its own time cap, and a failure only drops its own part.
-    const [ocr, objects] = await Promise.allSettled([
-      withTimeout(loadTesseractWorker().then((worker) => worker.recognize(scanSource)), SCAN_TIMEOUT_MS, "Text scan"),
-      withTimeout(loadVisionModel().then((model) => model.detect(scanSource)), SCAN_TIMEOUT_MS, "Object scan"),
+    // Classification gets a 384px copy for speed. OCR gets 640px so small text stays readable.
+    const [classifyImage, ocrImage] = await Promise.all([
+      jpegForScan(scaledCanvas(source, CLASSIFY_MAX_SIDE)),
+      jpegForScan(scaledCanvas(source, SCAN_MAX_SIDE)),
     ]);
+
+    // Both run together. OCR stops after 3500ms, so a photo without text never stalls the reply.
+    const [visual, ocr] = await Promise.allSettled([
+      withTimeout(loadVisionModel().then((model) => model.classify(classifyImage, 3)), SCAN_TIMEOUT_MS, "Visual match"),
+      withTimeout(loadTesseractWorker().then((worker) => worker.recognize(ocrImage)), OCR_TIMEOUT_MS, "Text scan"),
+    ]);
+    if (visual.status === "rejected") console.info("[Sol] Visual match unavailable.", visual.reason);
     if (ocr.status === "rejected") console.info("[Sol] Text scan unavailable.", ocr.reason);
-    if (objects.status === "rejected") console.info("[Sol] Object scan unavailable.", objects.reason);
+    const matches = visual.status === "fulfilled"
+      ? visual.value
+        .filter((item) => item.probability >= 0.15)
+        .slice(0, 3)
+        .map((item) => `${String(item.className).split(",")[0].trim()} (${Math.round(item.probability * 100)}%)`)
+      : [];
     const recognizedText = ocr.status === "fulfilled"
       ? String(ocr.value?.data?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 500)
       : "";
-    const detectedObjects = objects.status === "fulfilled"
-      ? objects.value
-        .filter((object) => object.score > 0.5)
-        .map((object) => `${object.class} (${Math.round(object.score * 100)}%)`)
-      : [];
-    const summary = `Detected objects: ${detectedObjects.join(", ") || "none detected"}. Recognized text: ${recognizedText || "none found"}.`;
-    return { summary, thumb };
+    if (!matches.length && !recognizedText) {
+      return { summary: "Unclear image — no distinct object or text recognized.", thumb };
+    }
+    return { summary: `Visual match: ${matches.join(", ") || "no confident match"}. Detected text: ${recognizedText || "none"}.`, thumb };
   } finally {
     URL.revokeObjectURL(imageUrl);
   }
@@ -1680,13 +1660,7 @@ async function onSubmit(event) {
   syncComposer();
   if (engineBusy) await waitForEngine();
 
-  let searchEnabled = webSearchEnabled();
-  if (!searchEnabled && !webSearchManuallyOff && shouldAutoEnableSearch(text)) {
-    // Live-data and wiki questions turn Web Search on, and the toggle shows it.
-    searchEnabled = true;
-    store.set(KEYS.webSearch, "true");
-    paintWebSearch(true);
-  }
+  const searchEnabled = shouldAutoSearch(text, Boolean(image));
   if (searchEnabled) setWebSearchStatus("Searching the web…");
   else if (image) setWebSearchStatus("Scanning photo…");
   const enginePromise = active && engineMode(active.mode) === engineMode(currentMode)
@@ -1710,10 +1684,11 @@ async function onSubmit(event) {
   }
   const cameraScan = scan?.summary ?? "";
   const photoThumb = scan?.thumb ?? "";
-  if (searchEnabled) {
-    setWebSearchStatus(webSources.length
-      ? `Found ${webSources.length} web source${webSources.length === 1 ? "" : "s"}.`
-      : "No web sources found.");
+  // A search that finds nothing falls back to general knowledge without a message.
+  if (searchEnabled && webSources.length) {
+    setWebSearchStatus(`Found ${webSources.length} web source${webSources.length === 1 ? "" : "s"}.`);
+  } else if (searchEnabled) {
+    setWebSearchStatus("");
   }
   if (!engine || engineMode(engine.mode) !== engineMode(currentMode)) {
     setWebSearchStatus("");
@@ -2684,7 +2659,6 @@ function initChat() {
   renderTranscript(live.messages);
   renderChats();
   initRefs();
-  initWebSearch();
   buildPickerMenu();
   renderPicker();
   initDictation();
